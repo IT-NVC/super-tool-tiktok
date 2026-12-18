@@ -160,7 +160,7 @@ function withExactDialogue(plan, dialogue) {
  */
 function buildScriptPrompt(ctx) {
   const { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached } = ctx;
-    const timing = sceneTiming(config.video_provider);
+    const timing = sceneTiming(config.scene_seconds || config.video_provider);
     let promptText = `[HỆ THỐNG: ÁP DỤNG MASTER AGENT TIKTOK UGC VIDEO FACTORY V3.1]\n\n`;
     if (masterAgent && masterAgent.instructions) {
       promptText += `${fillTiming(masterAgent.instructions, timing)}\n\n`;
@@ -176,10 +176,7 @@ function buildScriptPrompt(ctx) {
     }
 
     promptText += `\nYÊU CẦU THỰC HIỆN NGAY:\n`;
-    const providerName = {
-      museai: 'Muse AI',
-      flow_museai: 'Google Flow (tạo ảnh) và Muse AI (tạo video)'
-    }[config.video_provider] || 'Google Flow';
+    const providerName = config.video_tools || 'Google Flow';
     promptText += `1. KHÔNG tạo ảnh. Chỉ viết nội dung bằng chữ. ${providerName} sẽ tự tạo ảnh và video từ nội dung của bạn.\n`;
     promptText += `2. Xuất đúng 3 khối JSON độc lập (video_01 đến video_03), mỗi khối nằm trong MỘT code block riêng, chứa đủ các trường "loi_thoai" (lời thoại tiếng Việt), "image_prompt" (prompt tiếng Anh để tạo 1 ảnh dọc 9:16 full-frame của cảnh đó) và "flow_prompt_text" (prompt tiếng Anh để biến ảnh đó thành video ${timing.seconds} giây, kèm lời thoại tiếng Việt đặt trong nháy đơn '...'; KHÔNG dùng dấu " bên trong giá trị chuỗi JSON để JSON luôn hợp lệ). Không dùng canvas.\n`;
     promptText += `3. Mỗi lời thoại "loi_thoai" dài khoảng ${timing.words} từ tiếng Việt (tối thiểu ${timing.min}, TUYỆT ĐỐI KHÔNG quá ${timing.max} từ; riêng cảnh 2 và cảnh 3 giữ nguyên văn mẫu NEO GIÁ / CTA, không cắt chữ nào) để đọc trọn vẹn trong ${timing.seconds} giây của cảnh (video sẽ cắt mất phần thoại dài hơn). Giọng người bán hàng TikTok báo tin ưu đãi cho khách quen: thân thiện, tự tin, điềm đạm, cảm xúc VỪA PHẢI (không hào hứng thái quá, không la to, không biểu cảm cường điệu), thân mật, xưng "em", LUÔN gọi người xem là "các bác" (không dùng "anh em", "chị em", "anh chị", "cả nhà", "mọi người"); cả 3 cảnh bám sát câu chữ công thức (được lặp câu nhấn mạnh, dùng "nha/ạ/luôn"), phần nói về sản phẩm là thông tin thật, không khen sáo rỗng, không nũng nịu. Reviewer chỉ tươi cười trên gương mặt, KHÔNG cười thành tiếng; lời thoại không có "haha/hihi/hehe". Đọc tự nhiên, có nhấn nhá NHẸ (không đều đều nhưng cũng không cường điệu): dùng dấu phẩy để tạo nhịp, hạn chế dấu chấm than; trong flow_prompt_text mô tả giọng và biểu cảm điềm đạm, cảm xúc vừa phải, cử chỉ nhỏ (KHÔNG dùng các từ excited, energetic, enthusiastic, dramatic), ghi rõ những từ cần nhấn nhẹ (câu ưu đãi, lợi ích, từng mốc giá, lời kêu gọi) và yêu cầu đọc hết nguyên văn lời thoại, không bỏ chữ nào. Reviewer NHÌN THẲNG vào camera khi nói.\n`;

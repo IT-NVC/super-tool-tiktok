@@ -171,7 +171,7 @@ async function trustedClickInTab(tabId, x, y) {
   });
 }
 
-const KEY_CODES = { Escape: 27, Enter: 13 };
+const KEY_CODES = { Escape: 27, Enter: 13, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 };
 async function trustedKeyInTab(tabId, key, typeText) {
   await withDebugger(tabId, async target => {
     const params = { key, code: key, windowsVirtualKeyCode: KEY_CODES[key] || 0, nativeVirtualKeyCode: KEY_CODES[key] || 0 };
@@ -270,6 +270,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'UPLOAD_VIA_FILE_CHOOSER': reply(uploadViaFileChooserInTab(tabId, msg.x, msg.y, msg.filePath)); return true;
     case 'CLEAR_FLOW_COOKIES': reply(clearFlowCookies()); return true;
     case 'UPLOAD_IMAGE_HTTP': reply(uploadImageToServer(msg.slug, msg.kind, msg.base64).then(res => ({ res }))); return true;
+    case 'UPLOAD_CLIP_HTTP': reply(uploadClipToServer(msg.slug, msg.index, msg.blobUrl || msg.base64, msg.videoKey).then(res => ({ res }))); return true;
     case 'FETCH_IMAGE_BASE64':
       fetchImageAsBase64(msg.url).then(base64 => sendResponse({ base64 })).catch(err => sendResponse({ error: err.message }));
       return true;
@@ -293,6 +294,8 @@ const EVENTS = {
   MOTION_JOB_ERROR: { type: 'MOTION_FAILED', end: 'fail', shot: 'motion_loi' },
   FLOW_IMAGE_JOB_DONE: { type: 'FLOW_IMAGE_COMPLETED', end: 'ok' },
   FLOW_IMAGE_JOB_ERROR: { type: 'FLOW_IMAGE_FAILED', end: 'fail', shot: 'flow_anh_loi', clearFlow: true },
+  FLOW_VIDEO_JOB_DONE: { type: 'FLOW_VIDEO_COMPLETED', end: 'ok' },
+  FLOW_VIDEO_JOB_ERROR: { type: 'FLOW_VIDEO_FAILED', end: 'fail', shot: 'flow_video_loi', clearFlow: true },
   // Video Review
   CHATGPT_JOB_DONE: { type: 'CHATGPT_COMPLETED', end: 'ok' },
   CHATGPT_JOB_ERROR: { type: 'CHATGPT_FAILED', end: 'fail', shot: 'chatgpt_loi' },
@@ -457,7 +460,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   // Cửa sổ job bị đóng tay giữa chừng: báo lỗi ngay để server không phải chờ hết giờ
   if (job && jobsById.get(job.jobId) === job) {
     jobsById.delete(job.jobId);
-    const failType = { CONTENT: 'CONTENT_FAILED', MOTION: 'MOTION_FAILED', FLOW_IMAGE: 'FLOW_IMAGE_FAILED', CHATGPT: 'CHATGPT_FAILED', FLOW: 'FLOW_FAILED' }[job.type];
+    const failType = { CONTENT: 'CONTENT_FAILED', MOTION: 'MOTION_FAILED', FLOW_IMAGE: 'FLOW_IMAGE_FAILED', FLOW_VIDEO: 'FLOW_VIDEO_FAILED', CHATGPT: 'CHATGPT_FAILED', FLOW: 'FLOW_FAILED' }[job.type];
     if (failType && !job.cancelled) sendToServer({ type: failType, jobId: job.jobId, feature: job.feature, error: 'Cửa sổ của job đã bị đóng.' });
   }
 });
@@ -470,6 +473,7 @@ const COMMANDS = {
   RUN_CHATGPT_CONTENT: { exec: 'EXECUTE_CHATGPT_CONTENT', type: 'CONTENT', kind: 'chatgpt', url: p => p.chatUrl || 'https://chatgpt.com', fail: 'CONTENT_FAILED', wait: 1500 },
   RUN_CHATGPT_MOTION: { exec: 'EXECUTE_CHATGPT_MOTION', type: 'MOTION', kind: 'chatgpt', url: p => p.chatUrl || 'https://chatgpt.com', fail: 'MOTION_FAILED', wait: 1500 },
   RUN_FLOW_IMAGE: { exec: 'EXECUTE_FLOW_IMAGE', type: 'FLOW_IMAGE', kind: 'flow', url: p => p.flowUrl || 'https://labs.google/fx/tools/flow', fail: 'FLOW_IMAGE_FAILED', wait: 4000 },
+  RUN_FLOW_VIDEO: { exec: 'EXECUTE_FLOW_VIDEO', type: 'FLOW_VIDEO', kind: 'flow', url: p => p.flowUrl || 'https://labs.google/fx/tools/flow', fail: 'FLOW_VIDEO_FAILED', wait: 4000 },
   PROCESS_CHATGPT: { exec: 'RUN_CHATGPT_JOB', type: 'CHATGPT', kind: 'chatgpt', url: () => 'https://chatgpt.com', fail: 'CHATGPT_FAILED', wait: 3000 },
   PROCESS_FLOW: { exec: 'RUN_FLOW_JOB', type: 'FLOW', kind: 'flow', url: p => p.flowUrl || 'https://labs.google/fx/tools/flow', fail: 'FLOW_FAILED', wait: 3500 }
 };
@@ -481,7 +485,7 @@ async function handleServerCommand(msg) {
   if (msg.action === 'CLEAR_FLOW_CACHE') {
     if (![...jobsById.values()].some(j => j.kind === 'flow' && j.feature !== 'sale')) clearFlowCookies().catch(() => {});
     for (const job of jobsById.values()) {
-      if (job.type === 'FLOW_IMAGE') { try { await chrome.tabs.sendMessage(job.tabId, { action: 'CLEAR_FLOW_CACHE' }); } catch (e) {} }
+      if (job.type === 'FLOW_IMAGE' || job.type === 'FLOW_VIDEO') { try { await chrome.tabs.sendMessage(job.tabId, { action: 'CLEAR_FLOW_CACHE' }); } catch (e) {} }
     }
     return;
   }
@@ -521,6 +525,35 @@ async function handleServerCommand(msg) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Tiện ích
 // ---------------------------------------------------------------------------------------------------------------------
+// Clip video Flow của Video Sale → server (raw_clips/clip_0N.mp4). Server từ chối video đã lưu cho cảnh khác.
+async function uploadClipToServer(slug, index, blobUrlOrBase64, videoKey) {
+  let blob = null;
+  if (/^(blob:|https?:)/i.test(blobUrlOrBase64)) {
+    // Service worker có quyền host với flow-content.google; trang thì bị CORS chặn
+    const resp = await fetch(blobUrlOrBase64, { credentials: 'include' });
+    if (!resp.ok) throw new Error(`Tải video từ Flow thất bại (HTTP ${resp.status}).`);
+    blob = await resp.blob();
+    if (!blob.size) throw new Error('Video tải từ Flow rỗng (0 byte).');
+  } else {
+    const bin = atob(blobUrlOrBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    blob = new Blob([bytes], { type: 'video/mp4' });
+  }
+  const form = new FormData();
+  form.append('slug', slug);
+  form.append('index', String(index));
+  if (videoKey) form.append('videoKey', videoKey);
+  form.append('clip', blob, `clip_0${index}.mp4`);
+  const resp = await fetch(`http://localhost:${serverPort}/api/sale/upload-clip`, { method: 'POST', body: form });
+  if (!resp.ok) {
+    let reason = '';
+    try { reason = (await resp.json()).error || ''; } catch (e) {}
+    throw new Error(`Server từ chối lưu clip (HTTP ${resp.status})${reason ? `: ${reason}` : ''}`);
+  }
+  return await resp.json();
+}
+
 async function uploadImageToServer(slug, kind, base64) {
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);

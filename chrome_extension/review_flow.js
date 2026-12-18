@@ -102,9 +102,10 @@ async function handleFlowExecution(payload) {
     // "Flow makes the images, Muse AI makes the videos" mode: the image (sent above) is all Flow does
     if (payload.imagesOnly) continue;
 
-    reportProgress(`Cảnh ${scene.index}/${SCENE_COUNT} — bước 2: tạo video 8 giây từ ảnh...`);
-    await configureFlowSettings('video', payload.model);
-    const videoData = await generateSceneVideo(scene, image, scene === payload.scenes[0]);
+    const vs = payload.videoSettings || {};
+    reportProgress(`Cảnh ${scene.index}/${SCENE_COUNT} — bước 2: tạo video ${vs.seconds || 8} giây từ ảnh (${vs.mode === 'ingredients' ? 'Thành phần' : 'Khung hình'})...`);
+    await configureFlowSettings('video', payload.model, vs);
+    const videoData = await generateSceneVideo(scene, image, scene === payload.scenes[0], vs);
     videos.push({ index: scene.index, ...videoData });
     reportProgress(`✓ Cảnh ${scene.index}/${SCENE_COUNT}: đã tạo xong video!`);
 
@@ -613,7 +614,8 @@ async function selectAspectRatio(pop, chip, mode, targetRatio = '9:16') {
 // Settings live in a popover opened by that chip. mode = 'image' | 'video'
 //  video: Video tab, Khung hình (frames) mode, 9:16 (dropdown or inline), model dropdown (Veo...), x1
 //  image: Hình ảnh tab, 9:16 (dropdown or inline), optional model dropdown, x1
-async function configureFlowSettings(mode, modelName) {
+// videoSettings (chỉ mode 'video', từ tool): { mode: 'frames'|'ingredients', resolution: '720p', seconds: 8 }
+async function configureFlowSettings(mode, modelName, videoSettings = null) {
   try {
     let chip = findSettingsChip();
     if (!chip) {
@@ -661,6 +663,10 @@ async function configureFlowSettings(mode, modelName) {
         throw new Error('Không tìm thấy tab "Video" trong cài đặt của Flow nên không thể tạo video. Xem log dump giao diện phía trên.');
       }
       await sleep(300);
+      if (videoSettings && globalThis.SuperToolFlowVideo) {
+        // Chế độ con theo tool: Khung hình (ảnh → video) hoặc Thành phần
+        await globalThis.SuperToolFlowVideo.selectSubMode(getPop(), chip, videoSettings.mode || 'frames', reportProgress);
+      } else {
       // Frames mode (ảnh → video): either an inline tab/button or inside a sub-mode dropdown
       const framesInline = findClickable(/(khung hình|frames?)$/i, chip, getPop());
       if (framesInline) {
@@ -685,6 +691,7 @@ async function configureFlowSettings(mode, modelName) {
             await sleep(300);
           }
         }
+      }
       }
     }
 
@@ -731,6 +738,11 @@ async function configureFlowSettings(mode, modelName) {
 
     await selectAspectRatio(getPop(), chip, mode, '9:16');
     await pick('Số lượng x1', /^x1$/i);
+
+    // Độ phân giải + độ dài: chỉ có ở một số model (vd Omni 1.2 Flash), hiện sau khi đã chọn model
+    if (mode === 'video' && videoSettings && globalThis.SuperToolFlowVideo) {
+      await globalThis.SuperToolFlowVideo.applyAfterModel(getPop, chip, videoSettings, reportProgress);
+    }
 
     // Close the popover
     pressEscape();
@@ -1522,12 +1534,23 @@ function cardTitle(imgEl) {
 
 // Step 2: video from the generated image (start frame) + flow_prompt_text (Vietnamese dialogue)
 // isFirst: first scene of this job (a resumed job can start at scene 2-4 in a fresh project)
-async function generateSceneVideo(scene, image, isFirst) {
+async function generateSceneVideo(scene, image, isFirst, videoSettings = {}) {
   const label = `Cảnh ${scene.index} (video)`;
   await dismissOverlays();
 
   // The previous scene's start frame may still be attached: reset the composer first
   await clearComposer(label);
+
+  // Chế độ Thành phần: ảnh của cảnh được đính kèm vào khung nhập như 1 thành phần (không có khung "Bắt đầu")
+  if (videoSettings.mode === 'ingredients') {
+    const file = base64ToFile(image.base64, `ugc_${Date.now()}_scene_0${scene.index}.png`, 'image/png');
+    if (!(await ensureReferencesAttached(scene.index, [file], label))) {
+      dumpFlowDom(`Không gắn được ảnh cảnh làm thành phần (${label})`);
+      throw new Error(`${label}: không gắn được ảnh của cảnh làm thành phần. Dừng để không tạo video chỉ từ prompt.`);
+    }
+    const snap = await submitPrompt(label, scene.videoPrompt, 'video');
+    return extractRenderedVideo(snap, label);
+  }
 
   // The image Flow just generated is already in the project library: pick the newest one instead of re-uploading it.
   // An image from an earlier run is not in this project: it is uploaded.

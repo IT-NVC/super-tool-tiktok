@@ -481,9 +481,25 @@ async function handleFlowVideoExecution(payload) {
 
 // Clear the composer, switch to video/frames mode and put the base image into the "Bắt đầu" slot
 async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
-  reportProgress(`${label}: chuẩn bị tạo video từ start frame...`);
+  const vs = payload.videoSettings || {};
+  const ingredients = vs.mode === 'ingredients';
+  reportProgress(`${label}: chuẩn bị tạo video (${ingredients ? 'Thành phần: ảnh làm thành phần' : 'Khung hình: ảnh làm khung bắt đầu'})...`);
   await dismissOverlays();
-  await configureFlowSettings('video', payload.videoModel, payload.aspectRatio || '9:16');
+  await configureFlowSettings('video', payload.videoModel, payload.aspectRatio || '9:16', vs);
+
+  // Chế độ Thành phần: ảnh nhân vật được đính kèm vào khung nhập như 1 thành phần (không có khung bắt đầu)
+  if (ingredients) {
+    const b64 = (baseImageObj && baseImageObj.base64) || (payload.baseImage && payload.baseImage.base64);
+    if (!b64) throw new Error(`${label}: Không có dữ liệu base_image để làm thành phần!`);
+    const ingredient = base64ToFile(b64, `base_image_scene_${scene.index}.png`, 'image/png');
+    if (payload.baseImage && payload.baseImage.path) ingredient.diskPath = payload.baseImage.path;
+    if (!(await ensureReferencesAttached(scene.index, [ingredient], label))) {
+      dumpFlowDom(`Không gắn được base_image làm thành phần (${label})`);
+      throw new Error(`${label}: không gắn được base_image làm thành phần. Dừng để không tạo video chỉ từ prompt!`);
+    }
+    reportProgress(`✓ ${label}: đã gắn base_image làm thành phần`);
+    return;
+  }
 
   // If start frame already has base_image attached (e.g. from previous scene), retain it
   if (hasStartFrameAttached()) {
@@ -1408,7 +1424,8 @@ async function closeSettingsPopover(chip) {
   }
 }
 
-async function configureFlowSettings(mode, modelName, aspectRatio = '9:16') {
+// videoSettings (chỉ mode 'video', từ tool): { mode: 'frames'|'ingredients', resolution: '720p', seconds: 8 }
+async function configureFlowSettings(mode, modelName, aspectRatio = '9:16', videoSettings = null) {
   try {
     await handleConsentDialogs();
     let chip = findSettingsChip();
@@ -1486,7 +1503,8 @@ async function configureFlowSettings(mode, modelName, aspectRatio = '9:16') {
     } else {
       await pick('Video', SELECTORS.videoTab);
       pop = findSettingsPopover(chip) || pop;
-      await selectVideoFramesMode(pop, chip);
+      if (videoSettings && globalThis.SuperToolFlowVideo) await globalThis.SuperToolFlowVideo.selectSubMode(pop, chip, videoSettings.mode || 'frames', reportProgress);
+      else await selectVideoFramesMode(pop, chip);
       pop = findSettingsPopover(chip) || pop;
     }
 
@@ -1497,6 +1515,11 @@ async function configureFlowSettings(mode, modelName, aspectRatio = '9:16') {
     pop = findSettingsPopover(chip) || pop;
 
     await selectFlowModel(pop, chip, mode, modelName);
+
+    // Độ phân giải + độ dài: chỉ hiện sau khi đã chọn model (vd Omni 1.2 Flash)
+    if (mode === 'video' && videoSettings && globalThis.SuperToolFlowVideo) {
+      await globalThis.SuperToolFlowVideo.applyAfterModel(() => findSettingsPopover(chip) || pop, chip, videoSettings, reportProgress);
+    }
 
     await closeSettingsPopover(chip);
   } catch (e) {

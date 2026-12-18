@@ -15,7 +15,7 @@ const ExtensionBridge = require('./core/extensionBridge');
 const { systemNotify, revealPath, openBrowser } = require('./core/notify');
 const { MuseAccountPool } = require('./muse/accountPool');
 const museLib = require('./muse/muse');
-const { SaleFeature, RERUN_OPTIONS: SALE_RERUN } = require('./features/sale/saleFeature');
+const { SaleFeature, RERUN_OPTIONS: SALE_RERUN, readClipSources } = require('./features/sale/saleFeature');
 const { ReviewFeature, RERUN_OPTIONS: REVIEW_RERUN } = require('./features/review/reviewFeature');
 const SaleStitcher = require('./features/sale/videoStitcher');
 const ReviewStitcher = require('./features/review/videoStitcher');
@@ -79,12 +79,19 @@ const publicProduct = p => {
   const { contentText, ...rest } = p;
   return rest;
 };
+// Trạng thái chạy + các bước + lựa chọn công cụ tạo video (giao diện vẽ ô chọn từ đây, không cứng trong app.js)
+function featureStatus(name) {
+  const f = features[name];
+  return { ...f.status(), steps: f.steps(), video: f.videoState() };
+}
+function broadcastFeatureStatus() {
+  for (const name of Object.keys(features)) broadcast('status', { feature: name, ...featureStatus(name) });
+}
 function featureState(name) {
   const f = features[name];
   return {
-    ...f.status(),
+    ...featureStatus(name),
     title: f.title,
-    steps: f.steps(),
     rerunOptions: RERUN[name],
     products: f.queue.map(publicProduct),
     logs: logger.recent[name] || []
@@ -95,7 +102,7 @@ function accountsState() { return { list: pool.list(), summary: pool.summary() }
 for (const [name, f] of Object.entries(features)) {
   f.on('product', p => broadcast('product', { feature: name, product: publicProduct(p) }));
   f.on('queue', () => broadcast('queue', { feature: name, products: f.queue.map(publicProduct) }));
-  f.on('status', () => broadcast('status', { feature: name, ...f.status() }));
+  f.on('status', () => broadcast('status', { feature: name, ...featureStatus(name) }));
   f.on('finished', ({ stoppedByError, reason }) => {
     if (stoppedByError) broadcast('alert', { feature: name, title: `${f.title} đã DỪNG`, message: reason });
   });
@@ -118,7 +125,7 @@ bridge.on('wake', () => broadcast('wake', {}));
 const app = express();
 app.use(express.json({ limit: '20mb' }));
 app.use(express.static(path.join(ROOT, 'public')));
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024 * 1024 } });
 
 // File kết quả: /files/sale/... và /files/review/... (thư mục output lấy theo cài đặt hiện tại)
 app.use('/files/:feature', (req, res, next) => {
@@ -155,8 +162,23 @@ app.get('/api/settings', wrap(() => settings));
 app.post('/api/settings', wrap(req => {
   const patch = req.body || {};
   if (patch.port !== undefined && Number(patch.port) !== PORT) sysLog.warn('Đổi cổng cần khởi động lại server.');
+  // Lựa chọn công cụ tạo video sửa qua đây cũng phải hợp lệ (và không đổi khi đang chạy)
+  for (const [name, f] of Object.entries(features)) {
+    const want = patch[name] && patch[name].video_provider;
+    if (want) f.videoChoicePatch({ id: want });
+  }
   saveSettings(patch);
+  broadcastFeatureStatus();
   return settings;
+}));
+
+// Chọn công cụ tạo video (và model) của 1 tính năng: { id, model }
+app.post('/api/:feature/video', wrap(req => {
+  const name = req.params.feature;
+  const f = featureOf(req);
+  saveSettings({ [name]: f.videoChoicePatch(req.body || {}) });
+  broadcastFeatureStatus();
+  return { settings, video: f.videoState(), steps: f.steps() };
 }));
 
 app.post('/api/:feature/scan', wrap(req => {
@@ -200,6 +222,34 @@ app.post('/api/sale/upload-image', upload.single('image'), wrap(req => {
   logger.write('sale', `✓ Đã nhận ${safeKind}.png cho "${safeSlug}"`);
   return { success: true };
 }));
+
+// Clip video Google Flow (Video Sale, công cụ tạo video = Google Flow) gửi thẳng qua HTTP từ extension.
+// raw_clips/clips_source.json nhớ video Flow của từng clip: 1 video không bao giờ được lưu cho 2 cảnh.
+app.post('/api/sale/upload-clip', upload.single('clip'), (req, res) => {
+  const { slug, index, videoKey } = req.body || {};
+  if (!req.file || !slug || !/^[123]$/.test(String(index))) return res.status(400).json({ error: 'Thiếu file clip, slug hoặc số cảnh (1-3).' });
+  const safeSlug = path.basename(String(slug));
+  const rawClips = path.join(features.sale.outBase(), safeSlug, 'raw_clips');
+  fs.mkdirSync(rawClips, { recursive: true });
+  const sources = readClipSources(rawClips);
+  if (videoKey) {
+    const owner = Object.keys(sources).find(i => i !== String(index) && sources[i] === videoKey && fs.existsSync(path.join(rawClips, `clip_0${i}.mp4`)));
+    if (owner) {
+      logger.write('sale', `⚠️ Từ chối lưu clip_0${index}.mp4 cho "${safeSlug}": video này đã là clip_0${owner}.mp4.`);
+      return res.status(409).json({ error: `Video này đã được lưu cho cảnh ${owner}, không dùng lại cho cảnh ${index}.` });
+    }
+    if (Array.isArray(sources._rejected) && sources._rejected.includes(videoKey)) {
+      return res.status(409).json({ error: 'Video này đã bị loại khi tạo lại clip, cần tạo video mới.' });
+    }
+  }
+  fs.writeFileSync(path.join(rawClips, `clip_0${index}.mp4`), req.file.buffer);
+  if (videoKey) {
+    sources[String(index)] = videoKey;
+    fs.writeFileSync(path.join(rawClips, 'clips_source.json'), JSON.stringify(sources, null, 2), 'utf8');
+  }
+  logger.write('sale', `💾 Đã lưu clip_0${index}.mp4 cho "${safeSlug}" (${(req.file.size / 1048576).toFixed(2)} MB)`);
+  res.json({ success: true });
+});
 
 // Ảnh người review dùng chung (Video Review)
 app.post('/api/review/upload-reviewer', upload.single('image'), wrap(req => {

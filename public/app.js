@@ -13,8 +13,8 @@ async function api(method, url, body) {
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
-const run = (fn, okMsg) => async (...args) => {
-  try { const r = await fn(...args); if (okMsg) toast(okMsg); return r; } catch (e) { alert(e.message); }
+const run = (fn, okMsg, onError) => async (...args) => {
+  try { const r = await fn(...args); if (okMsg) toast(okMsg); return r; } catch (e) { alert(e.message); if (onError) onError(e); }
 };
 function toast(msg) {
   const el = $('#settings-msg');
@@ -35,6 +35,36 @@ if (location.hash) showTab(location.hash.slice(1));
 // ---------------------------------------------------------------------------------------------------------------------
 // Tính năng
 // ---------------------------------------------------------------------------------------------------------------------
+// Ô "Tạo video bằng": vẽ từ state.features[name].video (server gửi, lấy từ VIDEO_OPTIONS của tính năng).
+// Thêm công cụ / lựa chọn mới ở server là ô chọn tự có, không sửa file này.
+function renderVideoOptions(name) {
+  const box = $(`#${name}-video-opts`);
+  const v = state.features[name] && state.features[name].video;
+  if (!box || !v) return;
+  const opt = v.options.find(o => o.id === v.selected) || v.options[0];
+  const dis = v.locked ? 'disabled' : '';
+  const needs = { museAccount: 'cần tài khoản Muse (tab "Tài khoản Muse")', extension: 'chạy qua Chrome Extension' };
+  box.innerHTML = `<label>🎬 Tạo video bằng:
+      <select data-k="id" ${dis}>${v.options.map(o => `<option value="${esc(o.id)}" ${o.id === opt.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+    ${opt.model ? `<label>Model:
+      <select data-k="model" ${dis}>${[...new Set([opt.model.value, ...opt.model.options].filter(Boolean))].map(m => `<option ${m === opt.model.value ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>` : ''}
+    ${(opt.settings || []).filter(s => s.visible).map(s => `<label title="${esc(s.help)}">${esc(s.label)}:
+      ${s.type === 'select'
+        ? `<select data-setting="${esc(s.key)}" ${dis}>${s.options.map(([val, txt]) => `<option value="${esc(val)}" ${String(val) === String(s.value) ? 'selected' : ''}>${esc(txt)}</option>`).join('')}</select>`
+        : `<input type="number" class="num" data-setting="${esc(s.key)}" value="${esc(s.value)}" ${s.min != null ? `min="${s.min}"` : ''} ${s.max != null ? `max="${s.max}"` : ''} ${s.step != null ? `step="${s.step}"` : ''} ${dis}>`}</label>`).join('')}
+    <span class="muted">${esc(opt.hint || opt.needs.map(n => needs[n] || n).join(', '))}</span>
+    ${v.locked ? '<span class="muted">(đang chạy: dừng trước khi đổi)</span>' : ''}`;
+  box.querySelectorAll('select, input[data-setting]').forEach(sel => sel.addEventListener('change', run(async () => {
+    const body = sel.dataset.setting ? { settings: { [sel.dataset.setting]: sel.type === 'number' ? Number(sel.value) : sel.value } } : { [sel.dataset.k]: sel.value };
+    const r = await api('POST', `/api/${name}/video`, body);
+    state.settings = r.settings;
+    Object.assign(state.features[name], { video: r.video, steps: r.steps });
+    renderFeatureState(name);
+    renderProducts(name);
+    renderSettings();
+  }, null, () => renderVideoOptions(name))));
+}
+
 const STATE_TEXT = { pending: 'chờ', waiting: 'chờ lượt', running: 'đang chạy', done: 'xong', skipped: 'bỏ qua', failed: 'lỗi' };
 
 function buildFeaturePage(name) {
@@ -42,11 +72,12 @@ function buildFeaturePage(name) {
   const isSale = name === 'sale';
   page.innerHTML = `
     <div class="feature-head"><h2>${isSale ? 'Video Sale' : 'Video Review'}</h2><span class="state" id="${name}-state"></span></div>
-    <p class="hint">${isSale
-      ? 'Content (ChatGPT) → Ảnh nhân vật (Google Flow) → Motion (ChatGPT) → 3 video cảnh (Muse AI) → Ghép. Ghép cặp ảnh content + ảnh sản phẩm theo tên file.'
-      : 'Kịch bản 3 cảnh + B-roll (ChatGPT) → Ảnh (Google Flow) → Video cảnh (Muse AI) → Ghép UGC. Mỗi thư mục con (hoặc mỗi ảnh) trong thư mục đầu vào là 1 sản phẩm.'}
+    <p class="hint"><span id="${name}-flow"></span>. ${isSale
+      ? 'Ghép cặp ảnh content + ảnh sản phẩm theo tên file.'
+      : 'Mỗi thư mục con (hoặc mỗi ảnh) trong thư mục đầu vào là 1 sản phẩm.'}
       Mỗi bước chỉ làm 1 sản phẩm một lúc, các sản phẩm gối đầu nhau (sản phẩm sau viết content trong lúc sản phẩm trước làm video).</p>
     <div id="${name}-banner"></div>
+    <div class="toolbar video-opts" id="${name}-video-opts"></div>
     <div class="toolbar">
       <button class="btn" data-act="scan">Quét đầu vào</button>
       <button class="btn primary" data-act="start">▶ Chạy</button>
@@ -92,6 +123,8 @@ function renderFeatureState(name) {
   page.querySelector('[data-act=pause]').disabled = !f.running || f.paused;
   page.querySelector('[data-act=resume]').disabled = !f.running || !f.paused;
   page.querySelector('[data-act=stop]').disabled = !f.running;
+  $(`#${name}-flow`).textContent = (f.steps || []).map(s => `${s.label} (${s.tool})`).join(' → ');
+  renderVideoOptions(name);
 }
 
 function productHtml(name, p) {
@@ -335,8 +368,9 @@ const SETTINGS_SCHEMA = [
     ['motion_prompt_suffix', 'Thêm vào cuối prompt motion', 'textarea'],
     ['flow_url', 'Link Google Flow', 'text'],
     ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
+    ['flow_parallel_videos', 'Flow: gửi cả 3 cảnh rồi chờ cùng lúc', 'bool'],
     ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
-    ['museai_clip_seconds', 'Độ dài 1 clip (giây)', 'number'],
+    ['museai_clip_seconds', 'Độ dài 1 clip Muse (giây; Flow luôn 8 giây)', 'number'],
     ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
     ['merge_video', 'Ghép video cuối', 'bool'],
     ['normalize_output', 'Chuẩn hoá video cuối (encode lại)', 'bool']
@@ -350,7 +384,7 @@ const SETTINGS_SCHEMA = [
     ['use_global_reviewer', 'Dùng 1 người review cho mọi sản phẩm', 'bool'],
     ['global_reviewer_path', 'Ảnh người review', 'reviewer'],
     ['broll_enabled', 'Có B-roll', 'bool'],
-    ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (Muse tự chèn)|overlay=Video B-roll riêng chèn lên'],
+    ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (video cảnh tự chèn)|overlay=Video B-roll riêng chèn lên'],
     ['scene_decor', 'Trang trí theo mùa (tuỳ chọn)', 'text'],
     ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
     ['merge_video', 'Ghép video cuối', 'bool']
@@ -447,7 +481,11 @@ function connectWs() {
       case 'log': appendLog(data.scope, data); break;
       case 'product': updateProduct(data.feature, data.product); break;
       case 'queue': state.features[data.feature].products = data.products; renderProducts(data.feature); break;
-      case 'status': Object.assign(state.features[data.feature], data); renderFeatureState(data.feature); break;
+      case 'status':
+        Object.assign(state.features[data.feature], data);
+        renderFeatureState(data.feature);
+        if (data.steps) renderProducts(data.feature);
+        break;
       case 'accounts': state.accounts = data; renderAccounts(); break;
       case 'extension': state.extension = data; renderExtension(); break;
       case 'settings': state.settings = data; break;

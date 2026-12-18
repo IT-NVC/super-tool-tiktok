@@ -29,6 +29,16 @@
     ],
     "aspect_ratio": "9:16",
     "image_prompt_file": "config/image_prompt.txt",
+    "video_provider": "museai",
+    "flow_video_model": "Veo 3.1 - Lite",
+    "available_video_models": [
+      "Veo 3.1 - Lite",
+      "Omni 1.2 Flash"
+    ],
+    "flow_video_mode": "frames",
+    "flow_video_resolution": "720p",
+    "flow_video_seconds": 8,
+    "flow_parallel_videos": true,
     "museai_model": "",
     "museai_clip_seconds": 10,
     "merge_video": true,
@@ -36,14 +46,24 @@
     "max_retries_per_step": 2,
     "timeouts": {
       "chatgpt_ms": 600000,
-      "flow_job_ms": 1800000
+      "flow_job_ms": 1800000,
+      "flow_video_ms": 3600000
     }
   },
   "review": {
     "input_dir": "input/review",
     "output_dir": "output/review",
+    "video_provider": "flow_museai",
     "flow_url": "https://flow.google.com",
     "flow_image_model": "",
+    "flow_model": "Veo 3.1 - Lite",
+    "available_models": [
+      "Veo 3.1 - Lite",
+      "Omni 1.2 Flash"
+    ],
+    "flow_video_mode": "frames",
+    "flow_video_resolution": "720p",
+    "flow_video_seconds": 8,
     "museai_model": "",
     "use_global_reviewer": true,
     "global_reviewer_path": "uploads/global_reviewer.png",

@@ -1,14 +1,16 @@
 # Super Tool — Video Sale + Video Review
 
-Gộp **tool-ai-sale** và **tool-ai-review** vào 1 ứng dụng, video tạo bằng **Muse AI nhiều tài khoản** (cách của multi-muse-ai).
+Gộp **tool-ai-sale** và **tool-ai-review** vào 1 ứng dụng. Video tạo bằng **Muse AI nhiều tài khoản** (cách của multi-muse-ai)
+hoặc bằng **Google Flow (Veo)** như tool cũ: chọn riêng cho từng tính năng.
 
 | Tính năng | Các bước |
 |---|---|
-| **Video Sale** | Content (ChatGPT) → Ảnh nhân vật (Google Flow) → Motion (ChatGPT) → 3 video cảnh (Muse AI) → Ghép |
-| **Video Review** | Kịch bản 3 cảnh + B-roll (ChatGPT) → Ảnh (Google Flow) → Video cảnh (Muse AI) → Ghép UGC |
+| **Video Sale** | Content (ChatGPT) → Ảnh nhân vật (Google Flow) → Motion (ChatGPT) → 3 video cảnh (Muse AI / Google Flow) → Ghép |
+| **Video Review** | Kịch bản 3 cảnh + B-roll (ChatGPT) → Ảnh (Google Flow) → Video cảnh (Muse AI / Google Flow) → Ghép UGC |
 
 - ChatGPT và Google Flow chạy qua Chrome Extension **Super Tool Bridge**, mỗi job một cửa sổ riêng không chiếm focus (chạy nền).
-- Video do server tạo trực tiếp trên muse.ai bằng Playwright (ẩn), mỗi sản phẩm một tài khoản Muse.
+- Video Muse do server tạo trực tiếp trên muse.ai bằng Playwright (ẩn), mỗi sản phẩm một tài khoản Muse.
+  Video Google Flow chạy qua extension như tool cũ.
 - **Chạy được cả 2 tính năng cùng lúc.** Trong mỗi tính năng: mỗi bước chỉ 1 sản phẩm một lúc, các sản phẩm **gối đầu** nhau
   (sản phẩm sau viết content/làm ảnh trong lúc sản phẩm trước đang làm video). `Cài đặt → Số sản phẩm gối đầu = 0` để chạy tuần tự hẳn.
 - Mỗi sản phẩm hiện các bước + % tiến trình; làm dở thì chạy lại tiếp từ bước dang dở (kết quả lưu trên đĩa).
@@ -20,6 +22,31 @@ Gộp **tool-ai-sale** và **tool-ai-review** vào 1 ứng dụng, video tạo b
 3. Chrome → `chrome://extensions` → bật *Developer mode* → **Load unpacked** → chọn thư mục `super-tool/chrome_extension`.
    Nên **tắt** extension cũ của tool-ai-sale và tool-ai-review.
 4. Chạy `start_tool.bat` (lần đầu tự `npm install` và tải Chromium cho Playwright). Dashboard: http://localhost:3300
+
+## Chọn công cụ tạo video
+
+Ô **🎬 Tạo video bằng** ở đầu tab Video Sale / Video Review (hoặc tab Cài đặt). Chỉ đổi được khi tính năng đang nghỉ;
+mỗi lượt chạy giữ nguyên công cụ đã chọn lúc bấm Chạy.
+
+| Tính năng | Lựa chọn | Ghi chú |
+|---|---|---|
+| Video Sale | **Muse AI** (mặc định) | 10 giây/clip, cần tài khoản Muse |
+| | **Google Flow (Veo)** | 8 giây/clip, 3 cảnh trong cùng dự án Flow từ ảnh nhân vật, chọn model Veo. Không cần tài khoản Muse |
+| Video Review | **Flow tạo ảnh + Muse AI tạo video** (mặc định) | 10 giây/cảnh, 1 ảnh base dùng chung 3 cảnh thoại |
+| | **Google Flow tạo ảnh + video** | 8 giây/cảnh, mỗi cảnh 1 ảnh riêng, chọn model Veo. Không cần tài khoản Muse |
+
+Độ dài lời thoại ChatGPT viết tự chỉnh theo độ dài clip của công cụ đã chọn.
+
+**Cài đặt Google Flow** (cạnh ô chọn, khớp bảng cài đặt video của Flow):
+
+| Cài đặt | Giá trị | Ghi chú |
+|---|---|---|
+| Model | Veo 3.1 - Lite, Omni 1.2 Flash | Flow đổi model thì sửa danh sách `available_video_models` (Sale) / `available_models` (Review) trong `config/settings.json` |
+| Chế độ | Khung hình / Thành phần | Khung hình: ảnh làm khung bắt đầu. Thành phần: ảnh đính kèm làm thành phần |
+| Độ phân giải | 720p / 360p | Chỉ hiện với model có lựa chọn này (Omni) |
+| Độ dài | số giây | Chỉ hiện với Omni; Veo 3.1 - Lite luôn 8 giây. Flow chỉ cho trong khoảng của thanh trượt, ngoài khoảng thì lấy mức gần nhất và ghi cảnh báo vào log |
+
+Tỉ lệ luôn 9:16 (theo ảnh, để ghép video không lệch) và số lượng luôn x1 (mỗi cảnh đúng 1 video).
 
 ## Tài khoản Muse
 
@@ -33,8 +60,9 @@ Tab **Tài khoản Muse**:
 
 ## Lỗi khi tạo video → dừng
 
-Bất kỳ lỗi nào ở bước video Muse (hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, Muse từ chối, quá thời gian, video hỏng,
-hết tài khoản dùng được…) → **không thử lại**, dừng tính năng đó, hiện cảnh báo trên Dashboard + thông báo Windows.
+Bất kỳ lỗi nào ở bước video (Muse: hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, Muse từ chối, quá thời gian, video hỏng,
+hết tài khoản dùng được…; Google Flow: vi phạm chính sách, quá tải, không lấy được video…) → **không thử lại**, dừng tính năng đó,
+hiện cảnh báo trên Dashboard + thông báo Windows. Clip làm xong trước lỗi vẫn được giữ, chạy lại chỉ làm clip còn thiếu.
 Tính năng còn lại vẫn chạy bình thường. Các bước ChatGPT/Flow vẫn được thử lại theo `Số lần thử lại mỗi bước`.
 
 ## Thư mục
@@ -52,9 +80,30 @@ Cài đặt: `config/settings.json` (sửa trong tab **Cài đặt**). Nhật k�
 ```
 server.js                 HTTP + WebSocket (extension, dashboard), API
 core/                     featureRunner (gối đầu, dừng/tạm dừng), stepFeature (bước + %), extensionBridge (ACK/đánh thức), logger, notify
+  videoEngines.js         CÔNG CỤ tạo video dùng chung (Muse AI, Google Flow) + điều kiện chạy của từng công cụ
+  videoChoice.js          LÕI chọn công cụ tạo video cho mọi tính năng (đọc cài đặt, khoá theo lượt, kiểm tra, dừng khi lỗi, mô tả cho giao diện)
+  flowVideoOptions.js     lựa chọn "Google Flow" dùng chung (model, chế độ, độ phân giải, độ dài)
+chrome_extension/flow_video_settings.js   đặt chế độ / độ phân giải / độ dài trên bảng cài đặt video của Flow (Sale + Review dùng chung)
 features/sale/            Video Sale (prompt, ghép cặp file, ghép video)
 features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC)
 muse/                     muse.js (Playwright), accountPool.js (nhiều tài khoản, hạn mức tuần, khoá/tái sử dụng), museVideo.js, museErrors.js
 chrome_extension/         Super Tool Bridge (background gộp + content script của 2 tool)
 tests/                    npm test
 ```
+
+## Mở rộng: chọn công cụ tạo video là phần lõi
+
+Ô **Tạo video bằng** không ghi cứng ở giao diện hay server: nó được vẽ từ khai báo `VIDEO_OPTIONS` của từng tính năng
+(`core/videoChoice.js`). Server gửi các lựa chọn trong `/api/state`, đổi lựa chọn qua `POST /api/<tính năng>/video { id, model }`.
+
+**Thêm 1 công cụ tạo video mới** (ví dụ Kling):
+1. `core/videoEngines.js`: `registerEngine({ id: 'kling', label: 'Kling', needs: ['extension'], clipSeconds: 5 })`.
+   `needs` là điều kiện kiểm tra khi bấm Chạy (`museAccount`, `extension`; thêm điều kiện mới ở `NEED_CHECKS`).
+2. Trong tính năng muốn dùng: thêm 1 mục vào `VIDEO_OPTIONS`:
+   `{ id: 'kling', engine: 'kling', label: 'Kling', hint: '5 giây/cảnh', model: { key, listKey, defaults }, settings: [...], run(product, runId) {...} }`.
+   `settings` là các cài đặt riêng của công cụ (ô chọn / ô số, có thể chỉ hiện với 1 số model qua `showIf`): giao diện tự vẽ, server tự kiểm tra.
+   `run()` tạo các clip còn thiếu của sản phẩm rồi lưu ra đĩa.
+
+**Thêm 1 loại content mới** (tính năng mới): kế thừa `StepFeature`, khai báo `STEPS`, `STEP_STAGE`, `VIDEO_STEP`, `VIDEO_OPTIONS`;
+trong `validateStart()` gọi `this.checkVideoReady()`, trong `startBatch()` gọi `this.lockVideoChoice()` trước `this.start()`,
+và bước video gọi `this.runVideo(product, runId)`. Gối đầu, %, dừng khi lỗi tạo video, nhãn bước và ô chọn công cụ tự có.

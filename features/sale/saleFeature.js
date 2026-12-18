@@ -1,6 +1,6 @@
 // Tính năng VIDEO SALE (từ tool-ai-sale).
 // B1 Content (ChatGPT, ảnh giá) → B2 Ảnh nhân vật (Google Flow) → B3 Motion (ChatGPT, ảnh Flow + content)
-// → B4 Video 3 cảnh (Muse AI, nhiều tài khoản, Playwright) → B5 Ghép video (FFmpeg).
+// → B4 Video 3 cảnh (chọn được: Muse AI nhiều tài khoản qua Playwright, hoặc Google Flow qua extension) → B5 Ghép (FFmpeg).
 // Mỗi bước lưu kết quả ra đĩa: chạy lại sẽ bỏ qua bước đã xong (resume theo đĩa).
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +12,7 @@ const { inspectProductDiskState } = require('./resumeLogic');
 const { spellNumbersVi } = require('./viNumber');
 const { SaleMuseScene, videoMessage } = require('./museScene');
 const { runMuseScenes } = require('../../muse/museVideo');
+const { flowVideoOption, flowVideoPayload } = require('../../core/flowVideoOptions');
 const { MuseError } = require('../../muse/museErrors');
 
 // Các bước và % tiến trình (cách hiển thị của tool-ai-sale)
@@ -19,10 +20,27 @@ const STEPS = [
   { key: 'CONTENT', label: 'Content', tool: 'ChatGPT', start: 10, done: 20 },
   { key: 'IMAGE', label: 'Ảnh nhân vật', tool: 'Google Flow', start: 30, done: 40 },
   { key: 'MOTION', label: 'Motion', tool: 'ChatGPT', start: 45, done: 55 },
-  { key: 'VIDEO', label: 'Video 3 cảnh', tool: 'Muse AI', start: 60, done: 80 },
+  { key: 'VIDEO', label: 'Video 3 cảnh', tool: 'Muse AI', start: 60, done: 80 }, // tool đổi theo công cụ tạo video
   { key: 'STITCHING', label: 'Ghép video', tool: 'FFmpeg', start: 85, done: 100 }
 ];
 const STEP_STAGE = { CONTENT: 'chatgpt', IMAGE: 'images', MOTION: 'chatgpt', VIDEO: 'video', STITCHING: 'stitch' };
+
+// Các lựa chọn tạo 3 video của B4 (ảnh B2 luôn do Google Flow tạo). Lõi chọn công cụ: core/videoChoice.js.
+// Thêm công cụ mới: đăng ký engine ở core/videoEngines.js rồi thêm 1 lựa chọn ở đây với hàm run().
+const VIDEO_OPTIONS = [
+  {
+    id: 'museai', engine: 'muse', label: 'Muse AI (nhiều tài khoản)',
+    hint: 'Clip 10 giây; cần tài khoản Muse (tab "Tài khoản Muse").',
+    clipSeconds: cfg => Number(cfg.museai_clip_seconds) || 10,
+    run(product, runId) { return this.step4MuseVideo(product, runId); }
+  },
+  flowVideoOption({
+    label: 'Google Flow',
+    hint: '3 cảnh trong cùng dự án Flow từ ảnh nhân vật.',
+    modelKey: 'flow_video_model', listKey: 'available_video_models',
+    run(product, runId) { return this.step4FlowVideo(product, runId); }
+  })
+];
 
 const mimeOf = file => {
   const ext = path.extname(file).toLowerCase();
@@ -35,6 +53,8 @@ class SaleFeature extends StepFeature {
     this.title = 'Video Sale';
     this.STEPS = STEPS;
     this.STEP_STAGE = STEP_STAGE;
+    this.VIDEO_STEP = 'VIDEO';
+    this.VIDEO_OPTIONS = VIDEO_OPTIONS;
     this.root = root;
     this.bridge = bridge;
     this.pool = pool;
@@ -47,7 +67,6 @@ class SaleFeature extends StepFeature {
   }
 
   get config() { return this.getConfig(); }
-  steps() { return STEPS; }
   resolve(p) { return path.resolve(this.root, p || ''); }
   outBase() { return this.resolve(this.config.output_dir || 'output/sale'); }
   productDir(product) { return path.join(this.outBase(), product.slug); }
@@ -132,14 +151,15 @@ class SaleFeature extends StepFeature {
     if (!urls.length) throw new Error('Chưa nhập ChatGPT Content URLs (ít nhất 1 URL).');
     for (const u of urls) if (!/^https:\/\/chatgpt\.com\//.test(u)) throw new Error(`ChatGPT Content URL không hợp lệ: "${u}"`);
     if (!/^https:\/\/chatgpt\.com\//.test(this.config.chatgpt_motion_url || '')) throw new Error('ChatGPT Motion URL không hợp lệ (phải là https://chatgpt.com/...).');
-    if (!this.pool.hasCandidate()) throw new Error(`Không có tài khoản Muse nào dùng được để tạo video:\n${this.pool.describeUnavailable()}`);
+    this.checkVideoReady();
     if (!this.queue.length) this.scan();
     if (!this.queue.some(p => p.status !== 'COMPLETED')) throw new Error('Không có sản phẩm nào cần làm (tất cả đã hoàn thành hoặc chưa có ảnh đầu vào).');
   }
 
   startBatch() {
     this.validateStart();
-    this.log('🚀 BẮT ĐẦU VIDEO SALE — chạy gối đầu: mỗi bước 1 sản phẩm, video tạo trên Muse AI (nhiều tài khoản).');
+    this.lockVideoChoice();
+    this.log(`🚀 BẮT ĐẦU VIDEO SALE — chạy gối đầu: mỗi bước 1 sản phẩm, video tạo bằng ${this.videoDescription()}.`);
     this.start(async runId => {
       await this.runPipeline((p, rid) => this.runProduct(p, rid), this.getSettings().pipeline_ahead ?? 2);
       this.finishSummary(runId);
@@ -155,7 +175,7 @@ class SaleFeature extends StepFeature {
       await this.doStep(product, runId, 'CONTENT', () => this.step1Content(product, runId));
       await this.doStep(product, runId, 'IMAGE', () => this.step2FlowImage(product, runId));
       await this.doStep(product, runId, 'MOTION', () => this.step3Motion(product, runId));
-      await this.doStep(product, runId, 'VIDEO', () => this.step4MuseVideo(product, runId), { retry: false });
+      await this.doStep(product, runId, 'VIDEO', () => this.step4Video(product, runId), { retry: false });
       await this.doStep(product, runId, 'STITCHING', () => this.step5Stitch(product));
       this.markCompleted(product);
     } catch (err) {
@@ -164,7 +184,7 @@ class SaleFeature extends StepFeature {
   }
 
   onRetry(product, key) {
-    if (key === 'IMAGE') this.bridge.send('CLEAR_FLOW_CACHE', { jobId: null }, { feature: 'sale', attempts: 1 }).catch(() => {});
+    if (key === 'IMAGE' || key === 'VIDEO') this.bridge.send('CLEAR_FLOW_CACHE', { jobId: null }, { feature: 'sale', attempts: 1 }).catch(() => {});
   }
 
   isStepDone(product, key) {
@@ -206,7 +226,7 @@ class SaleFeature extends StepFeature {
   // B1: Content (ChatGPT)
   // ------------------------------------------------------------------------------------------------------------------
   contentLengthLimit() {
-    const seconds = Number(this.config.museai_clip_seconds) || 10;
+    const seconds = this.videoClipSeconds();
     const configured = this.config.content_max_syllables;
     const maxSyllables = configured !== undefined && configured !== null && configured !== '' ? Number(configured) || 0 : Math.floor((seconds - 0.5) * 6);
     return { maxSyllables, seconds };
@@ -315,8 +335,77 @@ class SaleFeature extends StepFeature {
   }
 
   // ------------------------------------------------------------------------------------------------------------------
-  // B4: Video 3 cảnh (Muse AI, đa tài khoản). Lỗi → dừng chương trình.
+  // B4: Video 3 cảnh bằng công cụ đã chọn (VIDEO_OPTIONS). Lỗi tạo video → dừng chương trình (tính năng này).
   // ------------------------------------------------------------------------------------------------------------------
+  async step4Video(product, runId) {
+    await this.runVideo(product, runId);
+    this.checkClips(product);
+    this.success(`[B4] Đủ 3 clip video cho "${product.name}"`, this.productDir(product));
+  }
+
+  // 3 clip phải đủ và không trùng nhau
+  checkClips(product) {
+    const rawClips = path.join(this.productDir(product), 'raw_clips');
+    const tool = this.videoEngine().label;
+    const hashes = new Map();
+    for (let idx = 1; idx <= 3; idx++) {
+      const clip = path.join(rawClips, `clip_0${idx}.mp4`);
+      if (!fs.existsSync(clip) || !fs.statSync(clip).size) throw videoError(`Chưa có clip_0${idx}.mp4 sau khi chạy ${tool}.`);
+      const st = fs.statSync(clip);
+      const buf = Buffer.alloc(Math.min(st.size, 1048576));
+      const fd = fs.openSync(clip, 'r');
+      fs.readSync(fd, buf, 0, buf.length, 0);
+      fs.closeSync(fd);
+      const h = `${st.size}_${crypto.createHash('md5').update(buf).digest('hex')}`;
+      if (hashes.has(h)) {
+        try { fs.unlinkSync(clip); } catch (e) {}
+        throw videoError(`clip_0${idx}.mp4 trùng nội dung với clip_0${hashes.get(h)}.mp4 (đã xoá clip trùng).`);
+      }
+      hashes.set(h, idx);
+    }
+  }
+
+  // Google Flow: các cảnh trong cùng 1 dự án Flow, khung đầu là ảnh B2. Extension lưu từng clip về server
+  // (POST /api/sale/upload-clip) ngay khi có, nên lỗi giữa chừng vẫn giữ các clip đã xong.
+  async step4FlowVideo(product, runId) {
+    const dir = this.productDir(product);
+    const rawClips = path.join(dir, 'raw_clips');
+    fs.mkdirSync(rawClips, { recursive: true });
+    const baseImageFile = path.join(dir, 'assets', 'base_image.png');
+    const motionFile = path.join(dir, 'motion.json');
+    if (!fs.existsSync(baseImageFile)) throw new Error('Thiếu base_image.png để tạo video.');
+    if (!fs.existsSync(motionFile)) throw new Error('Thiếu motion.json để tạo video.');
+    const motion = JSON.parse(fs.readFileSync(motionFile, 'utf8'));
+    const promptOf = p => (typeof p === 'string' ? p : JSON.stringify(p, null, 2));
+    const hasClip = i => { try { return fs.statSync(path.join(rawClips, `clip_0${i}.mp4`)).size > 0; } catch (e) { return false; } };
+    const scenes = [1, 2, 3].filter(i => !hasClip(i)).map(i => ({ index: i, promptText: promptOf(motion[i - 1]) }));
+    if (!scenes.length) return;
+    const model = this.videoModel();
+    this.log(`[B4] "${product.name}": Google Flow (${model}) tạo ${scenes.length} video (cảnh ${scenes.map(s => s.index).join(', ')}) từ ảnh nhân vật...`, dir);
+    const jobId = `sale_flowvid_${product.id}_${Date.now()}`;
+    let result;
+    try {
+      result = await this.extJob('RUN_FLOW_VIDEO', {
+        jobId, productId: product.id, productName: product.name, slug: product.slug,
+        flowUrl: this.config.flow_url || 'https://labs.google/fx/tools/flow',
+        parallel: this.config.flow_parallel_videos !== false,
+        videoModel: model,
+        videoSettings: flowVideoPayload(this),
+        aspectRatio: this.config.aspect_ratio || '9:16',
+        baseImage: { name: 'base_image.png', base64: fs.readFileSync(baseImageFile).toString('base64'), mimeType: 'image/png', path: path.resolve(baseImageFile) },
+        scenes,
+        allScenes: motion.map((p, i) => ({ index: i + 1, promptText: promptOf(p) })),
+        usedVideoKeys: usedVideoKeys(rawClips)
+      }, 'FLOW_VIDEO_COMPLETED', 'FLOW_VIDEO_FAILED', this.config.timeouts?.flow_video_ms || 3600000, runId);
+    } catch (e) {
+      if (e.stopped) throw e;
+      throw videoError(`Google Flow lỗi khi tạo video: ${e.message}`);
+    }
+    for (const v of (result.data && Array.isArray(result.data.videos) ? result.data.videos : [])) {
+      if (v.base64 && !hasClip(v.index)) fs.writeFileSync(path.join(rawClips, `clip_0${v.index}.mp4`), Buffer.from(v.base64, 'base64'));
+    }
+  }
+
   async step4MuseVideo(product, runId) {
     const dir = this.productDir(product);
     const rawClips = path.join(dir, 'raw_clips');
@@ -368,24 +457,6 @@ class SaleFeature extends StepFeature {
         }
       }
     });
-    // 3 clip phải đủ và không trùng nhau
-    const hashes = new Map();
-    for (let idx = 1; idx <= 3; idx++) {
-      const clip = path.join(rawClips, `clip_0${idx}.mp4`);
-      if (!fs.existsSync(clip)) throw new MuseError('bad_video', `Chưa có clip_0${idx}.mp4 sau khi chạy Muse.`);
-      const st = fs.statSync(clip);
-      const buf = Buffer.alloc(Math.min(st.size, 1048576));
-      const fd = fs.openSync(clip, 'r');
-      fs.readSync(fd, buf, 0, buf.length, 0);
-      fs.closeSync(fd);
-      const h = `${st.size}_${crypto.createHash('md5').update(buf).digest('hex')}`;
-      if (hashes.has(h)) {
-        try { fs.unlinkSync(clip); } catch (e) {}
-        throw new MuseError('bad_video', `clip_0${idx}.mp4 trùng nội dung với clip_0${hashes.get(h)}.mp4 (đã xoá clip trùng).`);
-      }
-      hashes.set(h, idx);
-    }
-    this.success(`[B4] Đủ 3 clip video cho "${product.name}"`, dir);
   }
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -415,8 +486,8 @@ class SaleFeature extends StepFeature {
     else if (fromStep === 'IMAGE') { rm('assets', 'base_image.png'); rm('motion.json'); rmClips(); rmFinal(); }
     else if (fromStep === 'MOTION') { rm('motion.json'); rmClips(); rmFinal(); }
     else if (fromStep === 'VIDEO') { rmFinal(); }
-    else if (/^VIDEO_[123]$/.test(fromStep)) { rm('raw_clips', `clip_0${fromStep.slice(-1)}.mp4`); rmFinal(); }
-    else if (fromStep === 'VIDEO_ALL') { rmClips(); rmFinal(); }
+    else if (/^VIDEO_[123]$/.test(fromStep)) { rejectClipSource(path.join(dir, 'raw_clips'), fromStep.slice(-1)); rm('raw_clips', `clip_0${fromStep.slice(-1)}.mp4`); rmFinal(); }
+    else if (fromStep === 'VIDEO_ALL') { [1, 2, 3].forEach(i => rejectClipSource(path.join(dir, 'raw_clips'), i)); rmClips(); rmFinal(); }
     else if (fromStep === 'STITCHING') { rmFinal(); }
     else throw new Error(`Bước không hợp lệ: ${fromStep}`);
     const disk = inspectProductDiskState(this.outBase(), product.slug);
@@ -458,16 +529,41 @@ class SaleFeature extends StepFeature {
   }
 }
 
+// Lỗi tạo video Flow: như lỗi Muse, không thử lại và dừng tính năng
+function videoError(message) {
+  const e = new Error(message);
+  e.videoError = true;
+  return e;
+}
+
+// raw_clips/clips_source.json (server ghi khi nhận clip Flow): video Flow của từng clip + video đã bị loại khi
+// "Tạo lại clip N". Gửi kèm job để Flow không lấy lại chúng cho cảnh khác.
+function readClipSources(rawClips) {
+  try { return JSON.parse(fs.readFileSync(path.join(rawClips, 'clips_source.json'), 'utf8')) || {}; } catch (e) { return {}; }
+}
+function usedVideoKeys(rawClips) {
+  const map = readClipSources(rawClips);
+  const inUse = Object.keys(map).filter(i => /^[123]$/.test(i) && fs.existsSync(path.join(rawClips, `clip_0${i}.mp4`))).map(i => map[i]);
+  return [...new Set([...inUse, ...(Array.isArray(map._rejected) ? map._rejected : [])])].filter(Boolean);
+}
+function rejectClipSource(rawClips, idx) {
+  const map = readClipSources(rawClips);
+  if (!map[idx]) return;
+  map._rejected = [...new Set([...(Array.isArray(map._rejected) ? map._rejected : []), map[idx]])];
+  delete map[idx];
+  try { fs.writeFileSync(path.join(rawClips, 'clips_source.json'), JSON.stringify(map, null, 2), 'utf8'); } catch (e) {}
+}
+
 const RERUN_OPTIONS = [
   { value: 'CONTENT', label: 'B1: Content', desc: 'xoá content, ảnh, motion và CẢ 3 clip, làm lại từ đầu' },
   { value: 'IMAGE', label: 'B2: Ảnh Flow', desc: 'tạo lại ảnh Flow (xoá ảnh, motion và cả 3 clip)' },
   { value: 'MOTION', label: 'B3: Motion', desc: 'giữ ảnh, viết lại motion và tạo lại cả 3 clip' },
   { value: 'VIDEO', label: 'B4: Video (clip thiếu)', desc: 'chỉ tạo các clip còn thiếu' },
-  { value: 'VIDEO_1', label: 'B4: Tạo lại clip 1', desc: 'chỉ tạo lại clip 1 (1 lượt Muse)' },
-  { value: 'VIDEO_2', label: 'B4: Tạo lại clip 2', desc: 'chỉ tạo lại clip 2 (1 lượt Muse)' },
-  { value: 'VIDEO_3', label: 'B4: Tạo lại clip 3', desc: 'chỉ tạo lại clip 3 (1 lượt Muse)' },
-  { value: 'VIDEO_ALL', label: 'B4: Làm lại cả 3 clip', desc: 'xoá cả 3 clip, tạo lại (3 lượt Muse)' },
+  { value: 'VIDEO_1', label: 'B4: Tạo lại clip 1', desc: 'chỉ tạo lại clip 1 (1 lượt tạo video)' },
+  { value: 'VIDEO_2', label: 'B4: Tạo lại clip 2', desc: 'chỉ tạo lại clip 2 (1 lượt tạo video)' },
+  { value: 'VIDEO_3', label: 'B4: Tạo lại clip 3', desc: 'chỉ tạo lại clip 3 (1 lượt tạo video)' },
+  { value: 'VIDEO_ALL', label: 'B4: Làm lại cả 3 clip', desc: 'xoá cả 3 clip, tạo lại (3 lượt tạo video)' },
   { value: 'STITCHING', label: 'B5: Ghép lại', desc: 'chỉ ghép lại video cuối' }
 ];
 
-module.exports = { SaleFeature, STEPS, RERUN_OPTIONS };
+module.exports = { SaleFeature, STEPS, RERUN_OPTIONS, VIDEO_OPTIONS, readClipSources };

@@ -10,9 +10,18 @@ const TIMINGS = {
   10: { seconds: 10, words: '40-46', min: 38, max: 48, ctaMax: 50 }
 };
 
-// Muse makes the videos for 'museai' and 'flow_museai' (Flow only makes the images there)
-function sceneTiming(videoProvider) {
-  return videoProvider === 'museai' || videoProvider === 'flow_museai' ? TIMINGS[10] : TIMINGS[8];
+// Nhận độ dài cảnh (giây, theo công cụ tạo video đã chọn) hoặc id lựa chọn cũ ('museai' / 'flow_museai' = Muse 10s).
+// Độ dài khác 8/10 giây dùng mức gần nhất.
+function sceneTiming(secondsOrProvider) {
+  if (typeof secondsOrProvider === 'number' && secondsOrProvider > 0) {
+    const s = Math.round(secondsOrProvider);
+    if (TIMINGS[s]) return TIMINGS[s];
+    // Độ dài khác (vd Omni chỉnh thanh "Độ dài"): khoảng 4-4,6 từ/giây như 2 mức trên
+    const min = Math.round(s * 3.8);
+    const max = Math.round(s * 4.8);
+    return { seconds: s, words: `${Math.round(s * 4)}-${Math.round(s * 4.6)}`, min, max, ctaMax: max + 2 };
+  }
+  return secondsOrProvider === 'museai' || secondsOrProvider === 'flow_museai' ? TIMINGS[10] : TIMINGS[8];
 }
 
 // Fill the timing placeholders of the Master Agent instructions (config/master_agent.json)

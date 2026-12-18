@@ -1,6 +1,8 @@
-// Tính năng VIDEO REVIEW (từ tool-ai-review, chế độ "Google Flow tạo ảnh + Muse AI tạo video").
-// B1 Kịch bản 3 cảnh + B-roll (ChatGPT, Master Agent) → B2 Ảnh (Google Flow: 1 ảnh base cho 3 cảnh thoại + ảnh B-roll)
-// → B3 Video (Muse AI, nhiều tài khoản, Playwright) → B4 Ghép video UGC (FFmpeg, chèn B-roll lên giọng nói).
+// Tính năng VIDEO REVIEW (từ tool-ai-review). Chọn được công cụ tạo video (cài đặt review.video_provider):
+//  - 'flow_museai' (mặc định): Google Flow tạo ảnh, Muse AI tạo video (10 giây/cảnh, nhiều tài khoản, Playwright)
+//  - 'flow': Google Flow tạo cả ảnh và video (Veo, 8 giây/cảnh) qua extension
+// B1 Kịch bản 3 cảnh + B-roll (ChatGPT, Master Agent) → B2 Ảnh (Google Flow; Flow+Muse: 1 ảnh base cho 3 cảnh thoại,
+// Flow: mỗi cảnh 1 ảnh; + ảnh B-roll) → B3 Video cảnh → B4 Ghép video UGC (FFmpeg, chèn B-roll lên giọng nói).
 // Mỗi bước lưu ra đĩa (prompts.json, assets/scene_0N.png, raw_clips/scene_0N.mp4, *_FINAL_*.mp4): chạy lại tiếp từ
 // bước dang dở.
 const fs = require('fs');
@@ -10,10 +12,29 @@ const { StepFeature } = require('../../core/stepFeature');
 const P = require('./reviewPrompts');
 const { buildReviewMessages } = require('./museMessage');
 const { runMuseScenes } = require('../../muse/museVideo');
+const { flowVideoOption, flowVideoPayload } = require('../../core/flowVideoOptions');
 const { MuseError } = require('../../muse/museErrors');
 
 const { SCENE_COUNT } = P;
-const PROVIDER = 'flow_museai'; // ảnh Flow, video Muse (10 giây/cảnh)
+// Các lựa chọn tạo VIDEO cảnh (ảnh luôn do Google Flow tạo). Lõi chọn công cụ: core/videoChoice.js.
+// Thêm công cụ mới: đăng ký engine ở core/videoEngines.js rồi thêm 1 lựa chọn ở đây với hàm run().
+// sharedBaseImage: 1 ảnh base dùng chung 3 cảnh thoại (true) hay mỗi cảnh 1 ảnh riêng (false).
+// tools: tên công cụ ghi trong prompt ChatGPT.
+const VIDEO_OPTIONS = [
+  {
+    id: 'flow_museai', engine: 'muse', label: 'Flow tạo ảnh + Muse AI tạo video',
+    hint: '10 giây/cảnh, 1 ảnh base dùng chung 3 cảnh thoại; cần tài khoản Muse.',
+    sharedBaseImage: true, tools: 'Google Flow (tạo ảnh) và Muse AI (tạo video)',
+    run(product, runId) { return this.step3MuseVideo(product, runId); }
+  },
+  flowVideoOption({
+    label: 'Google Flow tạo ảnh + video',
+    hint: 'Mỗi cảnh 1 ảnh riêng.',
+    modelKey: 'flow_model', listKey: 'available_models',
+    sharedBaseImage: false, tools: 'Google Flow',
+    run(product, runId) { return this.step3FlowVideo(product, runId); }
+  })
+];
 
 const STEPS = [
   { key: 'SCRIPT', label: 'Kịch bản', tool: 'ChatGPT', start: 10, done: 25 },
@@ -36,6 +57,8 @@ class ReviewFeature extends StepFeature {
     this.title = 'Video Review';
     this.STEPS = STEPS;
     this.STEP_STAGE = STEP_STAGE;
+    this.VIDEO_STEP = 'VIDEO';
+    this.VIDEO_OPTIONS = VIDEO_OPTIONS;
     this.root = root;
     this.bridge = bridge;
     this.pool = pool;
@@ -48,9 +71,13 @@ class ReviewFeature extends StepFeature {
     try { this.masterAgent = JSON.parse(fs.readFileSync(path.join(root, 'config', 'master_agent.json'), 'utf8')); } catch (e) { this.masterAgent = null; }
   }
 
-  // Cấu hình luôn ở chế độ Flow ảnh + Muse video (10 giây/cảnh)
-  get config() { return { ...this.getConfig(), video_provider: PROVIDER }; }
-  steps() { return STEPS; }
+  // Cài đặt + công cụ tạo video đang dùng (khoá theo lượt chạy) cho prompt kịch bản
+  get config() {
+    const opt = this.videoOption();
+    return { ...this.getConfig(), video_provider: opt.id, scene_seconds: this.videoClipSeconds(), video_tools: opt.tools };
+  }
+  sharedBaseImage() { return this.videoOption().sharedBaseImage !== false; }
+  sceneSeconds() { return this.videoClipSeconds(); }
   resolve(p) { return path.resolve(this.root, p || ''); }
   outBase() { return this.resolve(this.config.output_dir || 'output/review'); }
   productDir(product) { return path.join(this.outBase(), product.slug); }
@@ -61,7 +88,7 @@ class ReviewFeature extends StepFeature {
   brollInScene() { return this.config.broll_enabled !== false && this.config.broll_mode === 'in_scene'; }
   brollWanted() { return this.config.merge_video !== false && this.config.broll_enabled !== false && !this.brollInScene(); }
   finalPath(product) {
-    const total = P.sceneTiming(PROVIDER).seconds * SCENE_COUNT;
+    const total = P.sceneTiming(this.sceneSeconds()).seconds * SCENE_COUNT;
     return path.join(this.productDir(product), `${product.slug}_FINAL_${total}s.mp4`);
   }
 
@@ -153,7 +180,11 @@ class ReviewFeature extends StepFeature {
   isStepDone(product, key) {
     const dir = this.productDir(product);
     if (key === 'SCRIPT') return !!this.loadScenePlans(dir);
-    if (key === 'IMAGES') return hasFile(this.sceneImage(dir, 1));
+    if (key === 'IMAGES') {
+      if (this.sharedBaseImage()) return hasFile(this.sceneImage(dir, 1)) || this.talkingIdx().every(i => hasFile(this.sceneClip(dir, i)));
+      // Flow: mỗi cảnh thoại có ảnh riêng (cảnh đã có video thì không cần ảnh)
+      return this.talkingIdx().every(i => hasFile(this.sceneImage(dir, i)) || hasFile(this.sceneClip(dir, i)));
+    }
     if (key === 'VIDEO') {
       const talking = Array.from({ length: SCENE_COUNT }, (_, i) => i + 1).every(i => hasFile(this.sceneClip(dir, i)));
       if (!talking) return false;
@@ -164,6 +195,8 @@ class ReviewFeature extends StepFeature {
     if (key === 'STITCH') return this.config.merge_video === false ? this.isStepDone(product, 'VIDEO') : hasFile(this.finalPath(product));
     return false;
   }
+
+  talkingIdx() { return Array.from({ length: SCENE_COUNT }, (_, i) => i + 1); }
 
   saveProgress(dir, patch) {
     const file = path.join(dir, 'progress.json');
@@ -177,7 +210,7 @@ class ReviewFeature extends StepFeature {
   // ------------------------------------------------------------------------------------------------------------------
   validateStart() {
     if (!this.bridge.isConnected()) throw new Error('Chrome Extension chưa kết nối! Cài và bật extension "Super Tool Bridge" trên Chrome trước.');
-    if (!this.pool.hasCandidate()) throw new Error(`Không có tài khoản Muse nào dùng được để tạo video:\n${this.pool.describeUnavailable()}`);
+    this.checkVideoReady();
     if (!this.queue.length) this.scan();
     if (!this.queue.some(p => p.status !== 'COMPLETED')) throw new Error('Không có sản phẩm nào cần làm (tất cả đã hoàn thành hoặc thư mục đầu vào trống).');
     const noImg = this.queue.filter(p => p.status !== 'COMPLETED' && !(p.imagePath && fs.existsSync(p.imagePath)));
@@ -186,7 +219,8 @@ class ReviewFeature extends StepFeature {
 
   startBatch() {
     this.validateStart();
-    this.log('🚀 BẮT ĐẦU VIDEO REVIEW — chạy gối đầu: mỗi bước 1 sản phẩm; ảnh bằng Google Flow, video bằng Muse AI (nhiều tài khoản).');
+    this.lockVideoChoice();
+    this.log(`🚀 BẮT ĐẦU VIDEO REVIEW — chạy gối đầu: mỗi bước 1 sản phẩm; ảnh bằng Google Flow, video bằng ${this.videoDescription()}, ${this.sceneSeconds()} giây/cảnh.`);
     this.start(async runId => {
       await this.runPipeline((p, rid) => this.runProduct(p, rid), this.getSettings().pipeline_ahead ?? 2);
       this.finishSummary(runId);
@@ -239,7 +273,7 @@ class ReviewFeature extends StepFeature {
   // Cảnh thoại + B-roll với prompt đầy đủ (lấy từ processProductWithExtension của tool-ai-review)
   buildScenes(dir) {
     const plans = this.scenePlansFixed(dir);
-    const timing = P.sceneTiming(PROVIDER);
+    const timing = P.sceneTiming(this.sceneSeconds());
     const dialogueRule = P.fullDialogueInstruction(timing);
     const productLock = (plans.find(x => x && x.product_lock) || {}).product_lock;
     const productText = productLock ? `PRODUCT (as in the product photo): ${P.stripUiMentions(productLock)} ` : '';
@@ -307,17 +341,23 @@ class ReviewFeature extends StepFeature {
   }
 
   // ------------------------------------------------------------------------------------------------------------------
-  // B2: Ảnh (Google Flow): 1 ảnh base dùng chung cho 3 cảnh thoại + ảnh riêng cho từng B-roll
+  // B2: Ảnh (Google Flow) + ảnh riêng cho từng B-roll. Flow+Muse: 1 ảnh base dùng chung cho 3 cảnh thoại;
+  // Flow: mỗi cảnh thoại 1 ảnh (khung đầu của video Flow cảnh đó).
   // ------------------------------------------------------------------------------------------------------------------
   async step2Images(product, runId, files) {
     const dir = this.productDir(product);
     const { talking, brolls } = this.buildScenes(dir);
+    const shared = this.sharedBaseImage();
     const jobs = [];
-    if (!hasFile(this.sceneImage(dir, 1))) jobs.push(talking[0]);
+    if (shared) {
+      if (!hasFile(this.sceneImage(dir, 1))) jobs.push(talking[0]);
+    } else {
+      for (const t of talking) if (!hasFile(this.sceneImage(dir, t.index)) && !hasFile(this.sceneClip(dir, t.index))) jobs.push(t);
+    }
     for (const b of brolls) if (!hasFile(this.sceneImage(dir, b.index)) && !hasFile(this.sceneClip(dir, b.index))) jobs.push(b);
     if (!jobs.length) return;
     const jobId = `review_flow_${product.id}_${Date.now()}`;
-    const what = jobs.map(s => (s.index === 1 ? `ảnh base (dùng chung ${SCENE_COUNT} cảnh thoại)` : this.sceneName(s.index))).join(', ');
+    const what = jobs.map(s => (shared && s.index === 1 ? `ảnh base (dùng chung ${SCENE_COUNT} cảnh thoại)` : `ảnh ${this.sceneName(s.index)}`)).join(', ');
     this.log(`[B2] "${product.name}": Google Flow tạo ${what}...`, dir);
     const saves = [];
     const onImage = msg => {
@@ -342,8 +382,12 @@ class ReviewFeature extends StepFeature {
       this.bridge.removeListener(`${jobId}:FLOW_IMAGE_DONE`, onImage);
       await Promise.all(saves);
     }
-    if (!hasFile(this.sceneImage(dir, 1))) {
+    if (shared && !hasFile(this.sceneImage(dir, 1))) {
       throw new Error(`Google Flow chưa tạo được ảnh base cho các cảnh thoại${flowErr ? ` (${flowErr.message})` : ''}.`);
+    }
+    const noImage = shared ? [] : talking.filter(t => !hasFile(this.sceneImage(dir, t.index)) && !hasFile(this.sceneClip(dir, t.index)));
+    if (noImage.length) {
+      throw new Error(`Google Flow chưa tạo được ảnh ${noImage.map(t => this.sceneName(t.index)).join(', ')}${flowErr ? ` (${flowErr.message})` : ''}. Chạy lại để tiếp tục cảnh còn thiếu.`);
     }
     const missingBroll = brolls.filter(b => !hasFile(this.sceneImage(dir, b.index)) && !hasFile(this.sceneClip(dir, b.index)));
     if (missingBroll.length) this.warn(`"${product.name}": chưa có ảnh ${missingBroll.map(b => this.sceneName(b.index)).join(', ')}${flowErr ? ` (${flowErr.message})` : ''} — B-roll đó sẽ dùng ảnh tĩnh khi ghép.`, dir);
@@ -363,15 +407,20 @@ class ReviewFeature extends StepFeature {
   }
 
   // ------------------------------------------------------------------------------------------------------------------
-  // B3: Video (Muse AI, đa tài khoản). Lỗi → dừng chương trình.
+  // B3: Video cảnh bằng công cụ đã chọn (VIDEO_OPTIONS). Lỗi tạo video → dừng chương trình (tính năng này).
   // ------------------------------------------------------------------------------------------------------------------
-  async step3Video(product, runId) {
+  step3Video(product, runId) {
+    return this.runVideo(product, runId);
+  }
+
+  // Muse AI (đa tài khoản): video mỗi cảnh từ ảnh base + ảnh sản phẩm
+  async step3MuseVideo(product, runId) {
     const dir = this.productDir(product);
     const { talking, brolls } = this.buildScenes(dir);
     const base = this.sceneImage(dir, 1);
     if (!hasFile(base)) throw new Error('Thiếu ảnh base (assets/scene_01.png) để tạo video.');
     const ext = ['.png', '.webp'].includes(path.extname(product.imagePath).toLowerCase()) ? path.extname(product.imagePath).toLowerCase() : '.jpg';
-    const msg = buildReviewMessages(P.sceneTiming(PROVIDER).seconds);
+    const msg = buildReviewMessages(P.sceneTiming(this.sceneSeconds()).seconds);
     const payload = { model: this.config.museai_model || '' };
     const todo = [
       ...talking.map(s => ({ ...s, image: base })),
@@ -405,6 +454,72 @@ class ReviewFeature extends StepFeature {
     });
   }
 
+  // Google Flow (Veo, 8 giây/cảnh): mỗi cảnh làm video từ ảnh của nó trong cùng dự án Flow; mỗi video lưu ngay khi có
+  async step3FlowVideo(product, runId) {
+    const dir = this.productDir(product);
+    const { talking, brolls } = this.buildScenes(dir);
+    const loadImage = i => {
+      const f = this.sceneImage(dir, i);
+      if (!hasFile(f)) return null;
+      const buf = fs.readFileSync(f);
+      const mimeType = buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : buf.slice(0, 4).toString() === 'RIFF' ? 'image/webp' : 'image/png';
+      return { base64: buf.toString('base64'), mimeType };
+    };
+    const todo = [...talking, ...brolls]
+      .filter(s => !hasFile(this.sceneClip(dir, s.index)))
+      .map(s => ({ ...s, startImage: loadImage(s.index) }))
+      .filter(s => s.startImage || s.kind !== 'broll'); // B-roll chưa có ảnh: dùng ảnh tĩnh khi ghép
+    if (!todo.length) return;
+    const missingImage = todo.filter(s => !s.startImage);
+    if (missingImage.length) throw new Error(`Thiếu ảnh ${missingImage.map(s => this.sceneName(s.index)).join(', ')} (bước 2) để tạo video.`);
+    const model = this.videoModel();
+    this.log(`[B3] "${product.name}": Google Flow (${model}) tạo video ${todo.map(s => this.sceneName(s.index)).join(', ')}...`, dir);
+    const jobId = `review_flowvid_${product.id}_${Date.now()}`;
+    const per = Math.max(1, Math.round((STEPS[2].done - STEPS[2].start) / (todo.length || 1)));
+    const saves = [];
+    const onScene = m => {
+      const d = m.data || {};
+      if (!d.index || !d.video) return;
+      const target = this.sceneClip(dir, d.index);
+      saves.push(this.writeMedia(d.video, target).then(async ok => {
+        if (!ok) return;
+        const sec = await this.videoStitcher.getDuration(target).catch(() => NaN);
+        if (sec > P.MAX_SCENE_SECONDS) {
+          try { fs.unlinkSync(target); } catch (e) {}
+          this.warn(`Video nhận về cho ${this.sceneName(d.index)} dài ${Math.round(sec)}s (không phải video cảnh): đã bỏ.`, dir);
+          return;
+        }
+        this.saveProgress(dir, { [`scene_0${d.index}`]: 'done' });
+        this.log(`💾 Đã lưu video ${this.sceneName(d.index)} của "${product.name}"`, dir);
+        product.progress = Math.min(STEPS[2].done - 1, (product.progress || STEPS[2].start) + per);
+        this.emitProduct(product);
+      }).catch(e => this.warn(`Không lưu được video ${this.sceneName(d.index)}: ${e.message}`, dir)));
+    };
+    this.bridge.on(`${jobId}:FLOW_SCENE_DONE`, onScene);
+    let flowErr = null;
+    try {
+      await this.extJob('PROCESS_FLOW', {
+        jobId, productId: jobId, productName: product.name, flowUrl: this.config.flow_url || 'https://flow.google.com',
+        model, imageModel: this.config.flow_image_model || '', imagesOnly: false,
+        videoSettings: flowVideoPayload(this),
+        references: this.referenceFiles(product).map(f => ({ name: `ugc_ref_${f.kind}${path.extname(f.name) || '.png'}`, base64: f.base64, mimeType: f.mimeType })),
+        scenes: todo
+      }, 'FLOW_COMPLETED', 'FLOW_FAILED', todo.length * 675000 + 120000, runId);
+    } catch (e) {
+      if (e.stopped) throw e;
+      flowErr = e;
+    } finally {
+      this.bridge.removeListener(`${jobId}:FLOW_SCENE_DONE`, onScene);
+      await Promise.all(saves);
+    }
+    const missing = talking.filter(t => !hasFile(this.sceneClip(dir, t.index)));
+    if (flowErr || missing.length) {
+      const e = new Error(`Google Flow lỗi khi tạo video${missing.length ? ` (còn thiếu ${missing.map(t => this.sceneName(t.index)).join(', ')})` : ''}: ${flowErr ? flowErr.message : 'không nhận được video'}`);
+      e.videoError = true;
+      throw e;
+    }
+  }
+
   // ------------------------------------------------------------------------------------------------------------------
   // B4: Ghép video UGC (B-roll chèn lên giọng của cảnh thoại)
   // ------------------------------------------------------------------------------------------------------------------
@@ -421,7 +536,7 @@ class ReviewFeature extends StepFeature {
       await this.videoStitcher.composeUgc(clips, {}, out);
     } else {
       const brolls = {};
-      const seconds = P.sceneTiming(PROVIDER).seconds * 0.6 + 0.5;
+      const seconds = P.sceneTiming(this.sceneSeconds()).seconds * 0.6 + 0.5;
       for (const slot of P.BROLL_SLOTS) {
         const clip = this.sceneClip(dir, slot.index);
         if (hasFile(clip)) { brolls[slot.over] = clip; continue; }
@@ -518,7 +633,7 @@ class ReviewFeature extends StepFeature {
       name: product.name,
       outputDir: dir,
       finalVideoUrl: exists(finalName) ? rel(finalName) : null,
-      images: idx.filter(i => exists(`assets/scene_0${i}.png`)).map(i => ({ label: i === 1 ? 'Ảnh base (3 cảnh thoại)' : this.sceneName(i), url: rel(`assets/scene_0${i}.png`) })),
+      images: idx.filter(i => exists(`assets/scene_0${i}.png`)).map(i => ({ label: i === 1 && this.sharedBaseImage() ? 'Ảnh base (3 cảnh thoại)' : this.sceneName(i), url: rel(`assets/scene_0${i}.png`) })),
       texts: [{ label: 'Kịch bản (lời thoại)', text: plans ? plans.map((x, i) => `Cảnh ${i + 1}: ${x.dialogue || ''}`).join('\n\n') : script }],
       json: plans ? [{ label: 'Prompt 3 cảnh', data: plans }] : [],
       clips: idx.filter(i => exists(`raw_clips/scene_0${i}.mp4`)).map(i => ({ label: this.sceneName(i), url: rel(`raw_clips/scene_0${i}.mp4`) }))
@@ -538,4 +653,4 @@ const RERUN_OPTIONS = [
   { value: 'STITCH', label: 'B4: Ghép lại', desc: 'chỉ ghép lại video cuối' }
 ];
 
-module.exports = { ReviewFeature, STEPS, RERUN_OPTIONS };
+module.exports = { ReviewFeature, STEPS, RERUN_OPTIONS, VIDEO_OPTIONS };

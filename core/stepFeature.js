@@ -2,7 +2,9 @@
 // Mỗi sản phẩm có product.steps = { <key>: pending|waiting|running|done|skipped|failed } và product.progress (0-100).
 // Lớp con khai báo: STEPS [{ key, label, tool, start, done }], STEP_STAGE { key: stage }, isStepDone(product, key),
 // saveState(), onRetry(product, key).
+// Bước video: VIDEO_STEP + VIDEO_OPTIONS (chọn công cụ tạo video, phần lõi ở core/videoChoice.js).
 const { FeatureRunner, StopError } = require('./featureRunner');
+const { withVideoChoice } = require('./videoChoice');
 
 class StepFeature extends FeatureRunner {
   emitProduct(product) {
@@ -56,7 +58,7 @@ class StepFeature extends FeatureRunner {
         } catch (err) {
           if (err.stopped || !this.isCurrent(runId)) throw new StopError();
           lastErr = err;
-          if (err.museKind) throw err; // lỗi tạo video: không thử lại, dừng chương trình
+          if (err.museKind || err.videoError) throw err; // lỗi tạo video (Muse hoặc Flow): không thử lại, dừng chương trình
           if (/vi phạm chính sách|policy violation/i.test(err.message)) break;
           this.warn(`Bước ${key} của "${product.name}" lỗi: ${err.message}`, product.outputDir);
         }
@@ -65,7 +67,7 @@ class StepFeature extends FeatureRunner {
     });
   }
 
-  /** Lỗi / dừng của 1 sản phẩm. Lỗi tạo video Muse → trả về và dừng cả chương trình (tính năng này). */
+  /** Lỗi / dừng của 1 sản phẩm. Lỗi tạo video (Muse hoặc Flow) → trả về và dừng cả chương trình (tính năng này). */
   handleProductError(product, err, runId) {
     if (err.stopped || !this.isCurrent(runId)) {
       if (product.status && !/_DONE$|COMPLETED/.test(product.status)) {
@@ -84,7 +86,7 @@ class StepFeature extends FeatureRunner {
     this.error(`"${product.name}" lỗi ở bước ${product.failedStep || product.currentStep}: ${err.message}`, product.outputDir);
     this.emitProduct(product);
     this.saveState();
-    if (err.museKind) {
+    if (err.museKind || err.videoError) {
       this.notify(`${this.title} DỪNG: ${product.name}`, err.message);
       this.stop(`"${product.name}": ${err.message}`);
     }
@@ -113,5 +115,7 @@ class StepFeature extends FeatureRunner {
     });
   }
 }
+
+withVideoChoice(StepFeature);
 
 module.exports = { StepFeature, StopError };

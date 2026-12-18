@@ -100,3 +100,9 @@ select.small { font-size: 12px; padding: 2px 4px; }
 .media-row img, .media-row video { max-height: 320px; max-width: 220px; border-radius: 8px; background: #000; }
 .media-row figcaption { font-size: 12px; color: var(--muted); }
 pre.box { background: #0b1224; border: 1px solid var(--line); border-radius: 8px; padding: 8px; white-space: pre-wrap; font-size: 12px; max-height: 300px; overflow: auto; }
+
+/* Chọn công cụ tạo video */
+.video-opts { background: #0f1a33; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; gap: 14px; }
+.video-opts label { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.video-opts select { font-weight: 400; }
+.video-opts input.num { width: 70px; }

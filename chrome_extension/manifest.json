@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Super Tool Bridge",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "Cầu nối giữa Super Tool (Video Sale + Video Review) và Chrome: ChatGPT viết nội dung, Google Flow tạo ảnh.",
   "permissions": ["tabs", "scripting", "downloads", "storage", "alarms", "debugger", "webRequest", "windows", "cookies"],
   "host_permissions": [
@@ -23,7 +23,7 @@
   "content_scripts": [
     { "matches": ["http://localhost/*", "http://127.0.0.1/*"], "js": ["content_dashboard.js"], "run_at": "document_start" },
     { "matches": ["https://chatgpt.com/*", "https://*.chatgpt.com/*"], "js": ["sale_chatgpt.js", "review_chatgpt.js"], "run_at": "document_idle" },
-    { "matches": ["https://*.google/*", "https://*.google.com/*", "https://labs.google/*"], "js": ["sale_flow.js", "review_flow.js"], "run_at": "document_idle" }
+    { "matches": ["https://*.google/*", "https://*.google.com/*", "https://labs.google/*"], "js": ["flow_video_settings.js", "sale_flow.js", "review_flow.js"], "run_at": "document_idle" }
   ],
   "action": { "default_popup": "popup.html", "default_title": "Super Tool Bridge" }
 }
