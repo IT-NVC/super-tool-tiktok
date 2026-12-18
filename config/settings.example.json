@@ -1,0 +1,56 @@
+{
+  "port": 3300,
+  "chrome_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "chrome_profile": "Default",
+  "user_data_dir": "",
+  "headless": true,
+  "pipeline_ahead": 2,
+  "muse_scene_timeout_min": 20,
+  "notify": true,
+  "sale": {
+    "content_dir": "input/sale/content",
+    "product_dir": "input/sale/product",
+    "output_dir": "output/sale",
+    "chatgpt_content_urls": [
+      "https://chatgpt.com/g/<project-id>/c/<chat-1>",
+      "https://chatgpt.com/g/<project-id>/c/<chat-2>"
+    ],
+    "chatgpt_motion_url": "https://chatgpt.com/g/<project-id>/c/<chat-motion>",
+    "content_prompt": "Viết cho tôi sản phẩm này, lưu ý là không phải tạo hình ảnh.",
+    "content_max_syllables": "",
+    "motion_prompt_prefix": "",
+    "motion_prompt_suffix": "",
+    "flow_url": "https://labs.google/fx/tools/flow",
+    "flow_image_model": "",
+    "available_image_models": [
+      "Nano Banana Pro",
+      "Nano Banana 2",
+      "Imagen 4"
+    ],
+    "aspect_ratio": "9:16",
+    "image_prompt_file": "config/image_prompt.txt",
+    "museai_model": "",
+    "museai_clip_seconds": 10,
+    "merge_video": true,
+    "normalize_output": false,
+    "max_retries_per_step": 2,
+    "timeouts": {
+      "chatgpt_ms": 600000,
+      "flow_job_ms": 1800000
+    }
+  },
+  "review": {
+    "input_dir": "input/review",
+    "output_dir": "output/review",
+    "flow_url": "https://flow.google.com",
+    "flow_image_model": "",
+    "museai_model": "",
+    "use_global_reviewer": true,
+    "global_reviewer_path": "uploads/global_reviewer.png",
+    "merge_video": true,
+    "broll_enabled": true,
+    "broll_mode": "in_scene",
+    "scene_decor": "",
+    "max_retries_per_step": 2
+  }
+}

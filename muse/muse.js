@@ -1,0 +1,572 @@
+// Điều khiển muse.ai qua trình duyệt ngầm (Playwright).
+// Muse gửi chat qua WebSocket mã hoá nên không gọi API trực tiếp được —
+// tool gõ prompt vào ô chat, chờ video mới xuất hiện rồi tải blob mp4 về.
+// (Bản trong super-tool: thêm phân loại lỗi museKind, đọc thông báo toast/banner, bỏ qua lời thoại khi soi câu trả lời.)
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const { classifyReply, MuseError } = require('./museErrors');
+
+const MUSE_URL = 'https://muse.ai/';
+const INPUT_SEL = 'textarea[placeholder]';
+const FILE_SEL = 'input[type=file]';
+// Màn hình đăng nhập của Muse: cookie hết hạn / bị đăng xuất. Ô chat có thể thoáng hiện (ẩn) trước khi trang chuyển sang đây.
+const LOGIN_RE = /Tiếp tục bằng Facebook|Tiếp tục bằng Instagram|Continue with Facebook|Continue with Instagram|Chào mừng bạn đến với Muse|Welcome to Muse/;
+
+// Trang đang ở trạng thái đăng nhập: ô chat hiện và không có màn hình đăng nhập
+async function loginState(page) {
+  return page.evaluate(({ sel, re }) => {
+    const box = [...document.querySelectorAll(sel)].find((t) => t.offsetParent !== null);
+    const loggedOut = new RegExp(re).test(document.body ? document.body.innerText : '');
+    return { chat: !!box, loggedOut };
+  }, { sel: INPUT_SEL, re: LOGIN_RE.source }).catch(() => ({ chat: false, loggedOut: false }));
+}
+// User-agent khớp hệ điều hành đang chạy (Windows / macOS / Linux).
+const USER_AGENT = `Mozilla/5.0 (${
+  process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'
+}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36`;
+
+let browser = null;
+let browserHeadless = null;
+
+async function getBrowser(headless) {
+  if (browser && browserHeadless === headless && browser.isConnected()) return browser;
+  if (browser) await browser.close().catch(() => {});
+  browser = await chromium.launch({
+    headless,
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
+  browserHeadless = headless;
+  return browser;
+}
+
+// Nhận cookie dạng JSON (Cookie-Editor / EditThisCookie export) hoặc chuỗi "a=b; c=d".
+function parseCookies(raw) {
+  raw = String(raw || '').trim();
+  if (!raw) throw new Error('Cookie trống');
+  if (raw.startsWith('[') || raw.startsWith('{')) {
+    let arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) arr = arr.cookies || [arr];
+    return arr
+      .filter((c) => c.name && c.value !== undefined)
+      .map((c) => {
+        const out = {
+          name: c.name,
+          value: String(c.value),
+          domain: c.domain || 'muse.ai',
+          path: c.path || '/',
+          httpOnly: !!c.httpOnly,
+          secure: c.secure !== false,
+        };
+        const exp = c.expirationDate || c.expires;
+        if (exp && exp > 0) out.expires = Math.floor(exp);
+        const ss = String(c.sameSite || '').toLowerCase();
+        out.sameSite = ss === 'strict' ? 'Strict' : ss === 'lax' ? 'Lax' : 'None';
+        if (out.sameSite === 'None') out.secure = true;
+        return out;
+      });
+  }
+  const s = raw.replace(/^cookie:\s*/i, '');
+  return s
+    .split(';')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => {
+      const i = p.indexOf('=');
+      return {
+        name: p.slice(0, i).trim(),
+        value: p.slice(i + 1).trim(),
+        url: MUSE_URL,
+        secure: true,
+        sameSite: 'Lax',
+      };
+    })
+    .filter((c) => c.name);
+}
+
+// Tách số liệu từ đoạn text "Mức sử dụng".
+// VD: "Mức sử dụng\nGói miễn phí\nGiới hạn hàng tuần sẽ đặt lại vào 17 tháng 11\nĐã dùng 17%\nToken bổ sung\n…Đã dùng 0% (còn 31 tỷ token)\nNâng cấp"
+function parseUsage(text) {
+  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  let i = lines.findIndex((l) => /^(Mức sử dụng|Usage)$/.test(l));
+  const end = lines.findIndex((l, k) => k > i && /^(Nâng cấp|Upgrade)/.test(l));
+  const sec = lines.slice(i + 1, end > 0 ? end : undefined);
+  const pctIdx = sec.map((l, k) => (/\d+\s*%/.test(l) ? k : -1)).filter((k) => k >= 0);
+  const pct = (l) => parseInt(l.match(/(\d+)\s*%/)[1], 10);
+  const u = { plan: sec[0] || '', checkedAt: Date.now() };
+  if (pctIdx[0] !== undefined) {
+    u.planUsed = pct(sec[pctIdx[0]]);
+    u.reset = sec.slice(1, pctIdx[0]).join(' · ');
+  }
+  if (pctIdx[1] !== undefined) {
+    const l = sec[pctIdx[1]];
+    u.extraName = sec[pctIdx[0] + 1] || 'Token bổ sung';
+    u.extraUsed = pct(l);
+    const m = l.match(/\(([^)]+)\)/);
+    u.extraLeft = m ? m[1] : '';
+  }
+  u.exhausted = u.planUsed >= 100 && (u.extraUsed === undefined || u.extraUsed >= 100);
+  return u;
+}
+
+// Mỗi tài khoản giữ 1 context + 1 tab muse.ai.
+class MuseSession {
+  constructor(account, opts) {
+    this.account = account;
+    this.opts = opts;
+    this.context = null;
+    this.page = null;
+  }
+
+  async open() {
+    if (this.page && !this.page.isClosed()) return;
+    const b = await getBrowser(this.opts.headless);
+    this.context = await b.newContext({
+      viewport: { width: 1440, height: 900 },
+      locale: 'vi-VN',
+      userAgent:
+        USER_AGENT,
+    });
+    await this.context.addCookies(parseCookies(this.account.cookie));
+    this.page = await this.context.newPage();
+    await this.page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    try {
+      await this.page.waitForSelector(INPUT_SEL, { state: 'visible', timeout: 45000 });
+    } catch {
+      const st = await loginState(this.page);
+      await this.close();
+      throw new MuseError('cookie', st.loggedOut
+        ? 'Tài khoản đã bị Muse đăng xuất (cookie hết hạn) — cần đăng nhập lại'
+        : 'Không vào được ô chat — cookie hết hạn hoặc không hợp lệ');
+    }
+    // Ô chat hiện trước khi Muse kết nối xong; gửi sớm sẽ bị nuốt mất.
+    await this.page
+      .getByText(/Đã kết nối|Connected/)
+      .first()
+      .waitFor({ state: 'visible', timeout: 40000 })
+      .catch(() => {});
+    await this.page.waitForTimeout(2000);
+    // Ô chat có thể thoáng hiện rồi trang chuyển sang màn hình đăng nhập: kiểm tra lại vài lần
+    for (let i = 0; i < 4; i++) {
+      const st = await loginState(this.page);
+      if (st.loggedOut || !st.chat) {
+        if (i < 3 && !st.loggedOut) { await this.page.waitForTimeout(1500); continue; }
+        await this.close();
+        throw new MuseError('cookie', st.loggedOut
+          ? 'Tài khoản đã bị Muse đăng xuất (cookie hết hạn) — cần đăng nhập lại'
+          : 'Ô chat Muse biến mất sau khi mở trang — cookie hết hạn hoặc không hợp lệ');
+      }
+      if (i >= 1) break;
+      await this.page.waitForTimeout(1500);
+    }
+  }
+
+  // Gửi prompt, xác nhận ô nhập đã được xoá (tin đã đi); thử lại tối đa 3 lần.
+  async sendPrompt(prompt, log) {
+    const box = this.page.locator(INPUT_SEL).first();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await box.click();
+      await box.fill('');
+      await this.page.keyboard.insertText(prompt);
+      await this.page.waitForTimeout(500);
+      await box.press('Enter');
+      const sent = await this.page
+        .waitForFunction((sel) => !document.querySelector(sel)?.value.trim(), INPUT_SEL, { timeout: 6000 })
+        .then(() => true)
+        .catch(() => false);
+      if (sent) return;
+      log(`Muse chưa nhận tin nhắn, thử gửi lại (${attempt}/3)`);
+      await this.page.waitForTimeout(4000);
+    }
+    throw new MuseError('other', 'Muse không nhận tin nhắn (đã thử gửi 3 lần)');
+  }
+
+  // Đọc "Mức sử dụng" trong Cài đặt của Muse (số liệu này đi qua kênh mã hoá nên phải đọc từ giao diện).
+  async readUsage() {
+    await this.open();
+    const page = this.page;
+    await page.keyboard.press('Escape').catch(() => {});
+    try {
+      return await this.readUsageByClick();
+    } catch (e) {
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(300);
+      try {
+        return await this.readUsageByScript();
+      } catch (e2) {
+        throw new Error(`${e.message} / ${e2.message}`);
+      }
+    }
+  }
+
+  async readUsageByClick() {
+    const page = this.page;
+    const triggers = page.locator('button[aria-haspopup="menu"], [role=button][aria-haspopup="menu"]');
+    const n = await triggers.count();
+    // Ưu tiên nút có nhãn Cài đặt / tài khoản, rồi tới các nút menu khác
+    const order = [];
+    for (let i = 0; i < n; i++) {
+      const label = ((await triggers.nth(i).getAttribute('aria-label').catch(() => '')) || '') + ' ' + ((await triggers.nth(i).innerText().catch(() => '')) || '');
+      order.push({ i, score: /Cài đặt|Settings/i.test(label) ? 0 : /tài khoản|account|hồ sơ|profile/i.test(label) ? 1 : 2 });
+    }
+    order.sort((a, b) => a.score - b.score);
+    for (const { i } of order.slice(0, 5)) {
+      const t = triggers.nth(i);
+      if (!(await t.isVisible().catch(() => false))) continue;
+      await t.click({ timeout: 5000 }).catch(() => {});
+      const item = page.getByRole('menuitem', { name: /Cài đặt|Settings/ }).first();
+      if (!(await item.isVisible({ timeout: 1500 }).catch(() => false))) {
+        await page.keyboard.press('Escape').catch(() => {});
+        continue;
+      }
+      await item.click({ timeout: 5000 });
+      const dlg = page.locator('[role=dialog]').first();
+      const tab = dlg.getByText(/^(Mức sử dụng|Usage)$/).first();
+      await tab.waitFor({ timeout: 8000 });
+      // Mục "Mức sử dụng" có thể là 1 tab bên trái: bấm vào nếu chưa thấy số %
+      for (let k = 0; k < 2; k++) {
+        const text = await dlg.innerText().catch(() => '');
+        const idx = text.search(/(^|\n)(Mức sử dụng|Usage)\n/);
+        if (idx >= 0 && /\d+\s*%/.test(text.slice(idx))) {
+          await page.keyboard.press('Escape').catch(() => {});
+          return parseUsage(text.slice(idx).trim());
+        }
+        await tab.click({ timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+      }
+      await page.keyboard.press('Escape').catch(() => {});
+      throw new Error('Không thấy số % trong mục Mức sử dụng');
+    }
+    throw new Error('Không mở được menu Cài đặt');
+  }
+
+  async readUsageByScript() {
+    const page = this.page;
+    const raw = await page.evaluate(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const btn = document.querySelector('button[aria-haspopup="menu"][aria-label="Cài đặt"], button[aria-haspopup="menu"][aria-label="Settings"]');
+      if (!btn) return { err: 'Không thấy nút Cài đặt' };
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
+      btn.click();
+      await sleep(800);
+      const item = [...document.querySelectorAll('[role=menuitem]')].find((m) => /Cài đặt|Settings/.test(m.innerText));
+      if (!item) return { err: 'Không mở được menu Cài đặt' };
+      item.click();
+      for (let i = 0; i < 20; i++) {
+        await sleep(400);
+        const dlg = document.querySelector('[role=dialog]');
+        const h = dlg && [...dlg.querySelectorAll('h1,h2,h3')].find((e) => /^(Mức sử dụng|Usage)$/.test(e.textContent.trim()));
+        if (h) {
+          let blk = h;
+          for (let k = 0; k < 3 && blk.innerText.length < 60; k++) blk = blk.parentElement;
+          if (/\d+\s*%/.test(blk.innerText)) return { text: blk.innerText };
+        }
+      }
+      return { err: 'Không đọc được mục Mức sử dụng' };
+    });
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(400);
+    if (raw.err) throw new Error(raw.err);
+    return parseUsage(raw.text);
+  }
+
+  // Mở lại trang Muse (khung chat sạch) trước mỗi sản phẩm
+  async reload() {
+    await this.close();
+    await this.open();
+  }
+
+  async close() {
+    if (this.context) await this.context.close().catch(() => {});
+    this.context = null;
+    this.page = null;
+  }
+
+  // Đánh dấu bong bóng tin nhắn chứa prompt vừa gửi (cái cuối cùng trong trang).
+  async markSentMessage(prompt, marker) {
+    return this.page.evaluate(
+      ({ prompt, marker }) => {
+        const norm = (s) => s.replace(/\s+/g, ' ').trim();
+        const want = norm(prompt);
+        const box = document.querySelector('textarea[placeholder]');
+        const hits = [...document.querySelectorAll('body *')].filter(
+          (el) =>
+            el.children.length === 0 || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
+        ).filter((el) => !el.contains(box) && el !== box && norm(el.textContent || '') === want);
+        if (!hits.length) return false;
+        document.querySelectorAll(`[data-tm-sent]`).forEach((e) => e.removeAttribute('data-tm-sent'));
+        hits[hits.length - 1].setAttribute('data-tm-sent', marker);
+        return true;
+      },
+      { prompt, marker }
+    );
+  }
+
+  // Video trong khung chat, nằm SAU tin nhắn đã đánh dấu, đã tải được metadata.
+  async videosAfterMarker(marker) {
+    return this.page.evaluate((marker) => {
+      const anchor = document.querySelector(`[data-tm-sent="${marker}"]`);
+      if (!anchor) return { videos: [], images: [], hasVideoWrap: false, reply: '', notices: [], busy: false };
+      const after = (n) => anchor.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING;
+      const outside = (el) =>
+        !el.closest('[data-hatch-avatar-host]') &&
+        !el.closest('[data-testid^="hatch-status-panel"]') &&
+        !el.closest('[role="complementary"]') &&
+        !el.closest('[role="dialog"]') &&
+        !el.closest('form') &&
+        !el.closest('textarea');
+      const videoSrc = (v) => v.currentSrc || v.src || v.querySelector('source')?.src || '';
+      const videos = [...document.querySelectorAll('video')]
+        .filter((v) => outside(v) && after(v) && videoSrc(v) && v.readyState >= 1 && v.duration > 0)
+        .map(videoSrc);
+      // Muse có thể hiển thị thẻ preview video (role="button", data-hatch-video-wrapper="true") chứa ảnh poster
+      // và chỉ dựng/tải thẻ <video> (trong dialog hoặc tại chỗ) khi bấm vào.
+      document.querySelectorAll('[data-tm-video-wrap]').forEach((e) => e.removeAttribute('data-tm-video-wrap'));
+      const wraps = [...document.querySelectorAll('[data-hatch-video-wrapper="true"]')]
+        .filter((el) =>
+          outside(el) &&
+          after(el) &&
+          (el.getAttribute('data-hatch-video-poster') ||
+            /\.mp4\b|mở video|open video/i.test(el.getAttribute('aria-label') || '') ||
+            el.querySelector('img[src]'))
+        );
+      if (wraps.length) wraps[wraps.length - 1].setAttribute('data-tm-video-wrap', '1');
+      // Ảnh Muse tạo ra: nằm trong nút "Mở hình ảnh đã tạo …" (ảnh tham chiếu mình tải lên không có nhãn này).
+      const images = [...document.querySelectorAll('img')]
+        .filter((i) => {
+          if (!outside(i) || !after(i) || !i.complete || !i.naturalWidth) return false;
+          const b = i.closest('button,[role="button"]');
+          return !!b && /hình ảnh đã tạo|generated image/i.test(b.getAttribute('aria-label') || '');
+        })
+        .map((i) => i.currentSrc || i.src);
+      // Chữ Muse trả lời sau tin nhắn của mình (để hiện trong nhật ký).
+      const parts = [];
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        const t = n.textContent.trim();
+        if (t && after(n) && n.parentElement && outside(n.parentElement) && n.parentElement.offsetParent !== null) parts.push(t);
+      }
+      // Thông báo nổi (toast, banner, hộp thoại) của Muse: báo hết lượt / không hỗ trợ vùng có thể nằm ngoài khung chat
+      const notices = [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [role="alertdialog"], [role="dialog"]')]
+        .filter((el) => el.offsetParent !== null || el.getClientRects().length)
+        .map((el) => (el.innerText || '').trim())
+        .filter((t) => t && t.length <= 600 && !/Mức sử dụng|\bUsage\b|Cài đặt|Settings/i.test(t)); // bỏ hộp Cài đặt / Mức sử dụng của chính tool
+      // Muse đang tạo (Generating / Đang tạo ...): chưa phải câu trả lời cuối
+      const BUSY = /^(generating|creating|thinking|đang tạo|đang suy nghĩ)(?![a-z])[\w\s]{0,30}(\.{0,3}|…)?(\s*[·•\-]?\s*\d{1,2}:\d{2})?$/i;
+      const busy = parts.some((t) => BUSY.test(t));
+      return { videos, images, hasVideoWrap: wraps.length > 0, reply: parts.join(' ').slice(-4000), notices, busy };
+    }, marker);
+  }
+
+  // Bấm vào thẻ preview video để mở player (tại chỗ hoặc trong dialog) và lấy src video.
+  async openWrappedVideo(marker) {
+    const wrap = this.page.locator('[data-tm-video-wrap="1"]').first();
+    if (!(await wrap.count())) return null;
+    await wrap.scrollIntoViewIfNeeded().catch(() => {});
+    await wrap.click().catch(() => {});
+    const end = Date.now() + 20000;
+    while (Date.now() < end) {
+      const src = await this.page.evaluate((marker) => {
+        const anchor = document.querySelector(`[data-tm-sent="${marker}"]`);
+        const after = (n) => anchor && (anchor.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const outside = (el) =>
+          !el.closest('[data-hatch-avatar-host]') &&
+          !el.closest('[data-testid^="hatch-status-panel"]') &&
+          !el.closest('[role="complementary"]') &&
+          !el.closest('form') &&
+          !el.closest('textarea');
+        const videoSrc = (v) => v.currentSrc || v.src || v.querySelector('source')?.src || '';
+        const list = [...document.querySelectorAll('video')].filter((v) => {
+          if (!outside(v) || !videoSrc(v)) return false;
+          if (!(v.closest('[role="dialog"]') || after(v))) return false;
+          if (v.readyState === 0 && v.preload === 'none') v.preload = 'metadata';
+          return v.readyState >= 1 && v.duration > 0;
+        });
+        return list.length ? videoSrc(list[list.length - 1]) : null;
+      }, marker);
+      if (src) return src;
+      await this.page.waitForTimeout(500);
+    }
+    await this.page.keyboard.press('Escape').catch(() => {});
+    return null;
+  }
+
+
+  async generate({ kind = 'video', prompt, images = [], outDir, fileBase, timeoutMs, log, ignoreTexts = [], isCancelled = () => false }) {
+    const what = kind === 'image' ? 'ảnh' : 'video';
+    await this.open();
+    const page = this.page;
+    const marker = fileBase;
+    this.lastReply = '';
+
+    if (images.length) {
+      log(`Đính ${images.length} ảnh tham chiếu`);
+      await page.setInputFiles(FILE_SEL, images);
+      await page.waitForTimeout(2500 + images.length * 1500);
+    }
+
+    await this.sendPrompt(prompt, log);
+    log(`Đã gửi prompt, đang chờ Muse tạo ${what}…`);
+
+    const deadline = Date.now() + timeoutMs;
+    const markDeadline = Date.now() + 30000;
+    let marked = false;
+    let found = null;
+    let openedWrap = false;
+    let lastWrapClick = 0;
+    let lastReply = '';
+    let stable = 0; // số lần liên tiếp câu trả lời không đổi
+    const norm = (s) => s.replace(/\s+/g, ' ').trim();
+    const clean = (raw) => {
+      // Bỏ mọi chỗ lặp lại prompt của mình (Muse có thể hiện lại prompt sau tin nhắn), chỉ giữ chữ Muse trả lời.
+      let r = norm(raw).split(norm(prompt)).join(' ');
+      // Muse hay chép lại lời thoại (có thể chứa "số lượng có giới hạn"...): không được coi là lời từ chối
+      for (const t of ignoreTexts) if (t && norm(t).length >= 8) r = r.split(norm(t)).join(' ');
+      return norm(r).replace(/^[\s👍]+/u, '').replace(/\s*(Nhắn tin|Message)$/i, '').trim();
+    };
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(3000);
+      if (isCancelled()) throw new MuseError('stopped', 'Đã dừng');
+      if (!marked) {
+        marked = await this.markSentMessage(prompt, marker);
+        if (!marked && Date.now() > markDeadline) break;
+        if (!marked) continue;
+      }
+      const { videos, images: imgs, hasVideoWrap, reply, notices, busy } = await this.videosAfterMarker(marker);
+      // Toast / banner báo hết lượt hoặc không hỗ trợ vùng: dừng ngay
+      for (const n of notices || []) {
+        const k = classifyReply(n);
+        if (k === 'limit' || k === 'region') {
+          log(`Muse thông báo: ${n.slice(0, 300)}`);
+          throw new MuseError(k, `Muse không tạo ${what}: ${n.slice(0, 300)}`);
+        }
+      }
+      const media = kind === 'image' ? imgs : videos;
+      if (reply && reply !== lastReply) {
+        lastReply = reply;
+        this.lastReply = reply;
+        stable = 0;
+      } else if (reply) stable++;
+      if (media.length) {
+        found = media[media.length - 1];
+        break;
+      }
+      if (kind === 'video' && hasVideoWrap && Date.now() - lastWrapClick > 20000) {
+        lastWrapClick = Date.now();
+        const src = await this.openWrappedVideo(marker);
+        if (src) {
+          found = src;
+          openedWrap = true;
+          break;
+        }
+      }
+      // Muse đã trả lời xong (chữ đứng yên ~9 giây) mà là lời từ chối → báo lỗi ngay, không chờ hết giờ.
+      const r = clean(lastReply);
+      if (stable >= 3 && r && !busy) {
+        const k = classifyReply(r);
+        if (k) {
+          log(`Muse trả lời: ${r.slice(0, 1000)}`);
+          throw new MuseError(k, `Muse không tạo ${what}: ${r.slice(0, 300)}`);
+        }
+      }
+    }
+    if (!marked) throw new MuseError('other', 'Không thấy tin nhắn vừa gửi trong khung chat Muse');
+    if (lastReply) {
+      const r = clean(lastReply);
+      if (r) log(`Muse trả lời: ${r.slice(0, 1000)}`);
+    }
+    if (!found) {
+      const e = new MuseError('timeout', `Hết thời gian chờ (${Math.round(timeoutMs / 60000)} phút) mà chưa thấy ${what}`);
+      e.timeout = true;
+      throw e;
+    }
+
+    // Chờ blob tải xong rồi lấy dữ liệu file.
+    await page.waitForTimeout(1500);
+    let data;
+    try {
+      data = await page.evaluate(async (src) => {
+        const blob = await (await fetch(src)).blob();
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return { b64: btoa(bin), type: blob.type };
+      }, found);
+    } finally {
+      if (openedWrap) await page.keyboard.press('Escape').catch(() => {});
+    }
+    const { b64, type } = data;
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length < 10000) throw new MuseError('bad_video', `File ${what} tải về quá nhỏ, có thể lỗi`);
+    const ext = kind === 'image' ? ({ 'image/png': '.png', 'image/jpeg': '.jpg' }[type] || '.webp') : '.mp4';
+    fs.mkdirSync(outDir, { recursive: true });
+    const file = path.join(outDir, `${fileBase}${ext}`);
+    fs.writeFileSync(file, buf);
+    return { file, size: buf.length };
+  }
+}
+
+async function shutdown() {
+  if (browser) await browser.close().catch(() => {});
+}
+
+
+// Mở cửa sổ Chromium thật để người dùng tự đăng nhập muse.ai; đăng nhập xong thì trả về cookie (JSON).
+// Mật khẩu gõ thẳng vào trang muse.ai, tool không đọc. Đóng cửa sổ = huỷ.
+async function loginInteractive({ timeoutMs = 10 * 60000 } = {}) {
+  const b = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
+  try {
+    const ctx = await b.newContext({
+      viewport: null,
+      locale: 'vi-VN',
+      userAgent:
+        USER_AGENT,
+    });
+    const page = await ctx.newPage();
+    await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (!b.isConnected() || ctx.pages().length === 0) throw new Error('Đã đóng cửa sổ đăng nhập');
+      const cookies = await ctx.cookies().catch(() => []);
+      const p = ctx.pages()[0];
+      const st = p ? await loginState(p) : { chat: false, loggedOut: true };
+      if (st.chat && !st.loggedOut && cookies.some((c) => c.name === 'hatch_sess')) {
+        await new Promise((r) => setTimeout(r, 2000)); // chờ cookie ghi xong
+        const all = (await ctx.cookies()).filter((c) => /muse\.ai$/.test(c.domain.replace(/^\./, '')));
+        return JSON.stringify(all.map((c) => ({ ...c, expirationDate: c.expires > 0 ? c.expires : undefined })));
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    throw new Error('Hết 10 phút chờ đăng nhập');
+  } finally {
+    await b.close().catch(() => {});
+  }
+}
+
+// Mở cửa sổ Chromium thật đã nạp sẵn cookie của tài khoản để người dùng tự dùng muse.ai.
+// Trả về cookie mới nhất (JSON) khi người dùng đóng cửa sổ, hoặc null nếu không lấy được.
+async function openAccountBrowser(cookieRaw) {
+  const b = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
+  let last = null;
+  try {
+    const ctx = await b.newContext({ viewport: null, locale: 'vi-VN', userAgent: USER_AGENT });
+    await ctx.addCookies(parseCookies(cookieRaw));
+    const page = await ctx.newPage();
+    await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    // Cửa sổ đóng thì không đọc cookie được nữa → chụp lại định kỳ khi còn mở.
+    while (b.isConnected() && ctx.pages().length > 0) {
+      const all = await ctx.cookies().catch(() => null);
+      if (all) {
+        const mine = all.filter((c) => /muse\.ai$/.test(c.domain.replace(/^\./, '')));
+        if (mine.some((c) => c.name === 'hatch_sess')) last = mine;
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  } finally {
+    await b.close().catch(() => {});
+  }
+  return last && JSON.stringify(last.map((c) => ({ ...c, expirationDate: c.expires > 0 ? c.expires : undefined })));
+}
+
+module.exports = { MuseSession, parseCookies, parseUsage, shutdown, loginInteractive, openAccountBrowser };

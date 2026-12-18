@@ -1,0 +1,462 @@
+// Giao diện Super Tool: 2 tính năng (Video Sale, Video Review), tài khoản Muse, cài đặt. Cập nhật trực tiếp qua WebSocket.
+const state = { features: {}, accounts: { list: [], summary: {} }, settings: {}, extension: {}, logs: { sale: [], review: [], muse: [], system: [] } };
+const FEATURES = ['sale', 'review'];
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+const run = (fn, okMsg) => async (...args) => {
+  try { const r = await fn(...args); if (okMsg) toast(okMsg); return r; } catch (e) { alert(e.message); }
+};
+function toast(msg) {
+  const el = $('#settings-msg');
+  if (el) { el.textContent = msg; setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 3000); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------------------------------------------------
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+function showTab(tab) {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-page').forEach(p => p.classList.toggle('active', p.id === `page-${tab}`));
+  location.hash = tab;
+}
+if (location.hash) showTab(location.hash.slice(1));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tính năng
+// ---------------------------------------------------------------------------------------------------------------------
+const STATE_TEXT = { pending: 'chờ', waiting: 'chờ lượt', running: 'đang chạy', done: 'xong', skipped: 'bỏ qua', failed: 'lỗi' };
+
+function buildFeaturePage(name) {
+  const page = $(`#page-${name}`);
+  const isSale = name === 'sale';
+  page.innerHTML = `
+    <div class="feature-head"><h2>${isSale ? 'Video Sale' : 'Video Review'}</h2><span class="state" id="${name}-state"></span></div>
+    <p class="hint">${isSale
+      ? 'Content (ChatGPT) → Ảnh nhân vật (Google Flow) → Motion (ChatGPT) → 3 video cảnh (Muse AI) → Ghép. Ghép cặp ảnh content + ảnh sản phẩm theo tên file.'
+      : 'Kịch bản 3 cảnh + B-roll (ChatGPT) → Ảnh (Google Flow) → Video cảnh (Muse AI) → Ghép UGC. Mỗi thư mục con (hoặc mỗi ảnh) trong thư mục đầu vào là 1 sản phẩm.'}
+      Mỗi bước chỉ làm 1 sản phẩm một lúc, các sản phẩm gối đầu nhau (sản phẩm sau viết content trong lúc sản phẩm trước làm video).</p>
+    <div id="${name}-banner"></div>
+    <div class="toolbar">
+      <button class="btn" data-act="scan">Quét đầu vào</button>
+      <button class="btn primary" data-act="start">▶ Chạy</button>
+      <button class="btn" data-act="pause">⏸ Tạm dừng</button>
+      <button class="btn" data-act="resume">⏵ Tiếp tục</button>
+      <button class="btn danger" data-act="stop">■ Dừng</button>
+      <button class="btn" data-act="rerun-failed">↻ Chạy lại sản phẩm lỗi</button>
+      <span style="flex:1"></span>
+      ${isSale
+        ? '<button class="btn small" data-open="content">Thư mục content</button><button class="btn small" data-open="product">Thư mục sản phẩm</button>'
+        : '<button class="btn small" data-open="input">Thư mục đầu vào</button>'}
+      <button class="btn small" data-open="output">Thư mục kết quả</button>
+    </div>
+    <div class="layout">
+      <div><div class="products" id="${name}-products"></div></div>
+      <div><div class="log" id="log-${name}"></div></div>
+    </div>`;
+  page.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', run(async () => {
+    const act = b.dataset.act;
+    if (act === 'stop' && !confirm('Dừng tính năng này?')) return;
+    const r = await api('POST', `/api/${name}/${act}`);
+    if (act === 'scan' && r.products) {
+      state.features[name].products = r.products;
+      renderProducts(name);
+      const um = [...(r.unmatchedContent || []), ...(r.unmatchedProduct || [])];
+      if (um.length) alert(`Không ghép được cặp:\n${um.join('\n')}`);
+    }
+  })));
+  page.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', run(() => api('POST', `/api/${name}/open-folder`, { which: b.dataset.open }))));
+}
+
+function renderFeatureState(name) {
+  const f = state.features[name];
+  if (!f) return;
+  const el = $(`#${name}-state`);
+  const txt = f.running ? (f.paused ? 'Tạm dừng' : 'Đang chạy') : 'Đang nghỉ';
+  el.textContent = txt;
+  el.className = `state ${f.running ? (f.paused ? 'paused' : 'running') : ''}`;
+  $(`#dot-${name}`).className = `run-dot ${f.running ? (f.paused ? 'paused' : 'running') : ''}`;
+  $(`#${name}-banner`).innerHTML = !f.running && f.stopReason ? `<div class="banner">⛔ Đã dừng vì lỗi tạo video: ${esc(f.stopReason)}</div>` : '';
+  const page = $(`#page-${name}`);
+  page.querySelector('[data-act=start]').disabled = !!f.running;
+  page.querySelector('[data-act=pause]').disabled = !f.running || f.paused;
+  page.querySelector('[data-act=resume]').disabled = !f.running || !f.paused;
+  page.querySelector('[data-act=stop]').disabled = !f.running;
+}
+
+function productHtml(name, p) {
+  const f = state.features[name];
+  const steps = (f.steps || []).map(s => {
+    const st = (p.steps && p.steps[s.key]) || 'pending';
+    return `<span class="step ${st}" title="${esc(s.tool)} — ${STATE_TEXT[st] || st}">${esc(s.label)} <small>${esc(s.tool)}</small></span>`;
+  }).join('');
+  const done = p.status === 'COMPLETED';
+  const failed = p.status === 'FAILED';
+  const pct = Math.round(p.progress || 0);
+  const opts = (f.rerunOptions || []).map(o => `<option value="${o.value}" title="${esc(o.desc)}">${esc(o.label)}</option>`).join('');
+  return `<div class="product ${done ? 'done' : ''} ${failed ? 'failed' : ''}" data-id="${p.id}">
+    <div class="p-top"><span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
+    <div class="bar"><div style="width:${pct}%"></div></div>
+    <div class="steps">${steps}</div>
+    ${p.error ? `<div class="p-err">${esc(p.error)}</div>` : ''}
+    <div class="p-meta">
+      ${p.museAccount ? `<span>Muse: <b>${esc(p.museAccount)}</b></span>` : ''}
+      <span class="p-actions">
+        <button class="btn small" data-detail>Chi tiết</button>
+        <button class="btn small" data-folder>Thư mục</button>
+        <select class="small" data-step><option value="">Chạy lại từ…</option>${opts}</select>
+      </span>
+    </div>
+  </div>`;
+}
+
+function statusText(f, p) {
+  if (p.status === 'COMPLETED') return '✓ Hoàn thành';
+  if (p.status === 'FAILED') return '✗ Lỗi';
+  if (p.status === 'STOPPED') return 'Đã dừng';
+  if (p.status === 'PENDING') return 'Chờ';
+  const step = (f.steps || []).find(s => p.status && p.status.includes(s.key));
+  if (!step) return p.status || '';
+  if (/^WAITING_/.test(p.status)) return `Chờ lượt ${step.label}`;
+  if (/_RUNNING$/.test(p.status)) return `${step.label}…`;
+  if (/_DONE$/.test(p.status)) return `Xong ${step.label}`;
+  return p.status;
+}
+
+function renderProducts(name) {
+  const f = state.features[name];
+  const box = $(`#${name}-products`);
+  if (!f.products || !f.products.length) {
+    box.innerHTML = `<div class="empty">Chưa có sản phẩm. Bỏ ảnh vào thư mục đầu vào rồi bấm "Quét đầu vào".</div>`;
+    return;
+  }
+  box.innerHTML = f.products.map(p => productHtml(name, p)).join('');
+}
+
+function updateProduct(name, product) {
+  const f = state.features[name];
+  if (!f) return;
+  const i = f.products.findIndex(p => p.id === product.id);
+  if (i >= 0) f.products[i] = product; else f.products.push(product);
+  const el = $(`#${name}-products [data-id="${product.id}"]`);
+  if (!el) return renderProducts(name);
+  const tmp = document.createElement('div');
+  tmp.innerHTML = productHtml(name, product);
+  el.replaceWith(tmp.firstElementChild);
+}
+
+// Nút trong thẻ sản phẩm (uỷ quyền sự kiện)
+for (const name of FEATURES) {
+  document.addEventListener('click', e => {
+    const card = e.target.closest(`#${name}-products .product`);
+    if (!card) return;
+    const id = card.dataset.id;
+    if (e.target.matches('[data-detail]')) showDetails(name, id);
+    if (e.target.matches('[data-folder]')) run(() => api('POST', `/api/${name}/open-folder`, { which: 'product', productId: id }))();
+  });
+  document.addEventListener('change', e => {
+    if (!e.target.matches(`#${name}-products [data-step]`)) return;
+    const step = e.target.value;
+    const id = e.target.closest('.product').dataset.id;
+    e.target.value = '';
+    if (!step) return;
+    const opt = (state.features[name].rerunOptions || []).find(o => o.value === step);
+    if (!confirm(`Chạy lại từ "${opt ? opt.label : step}"?\n${opt ? opt.desc : ''}`)) return;
+    run(() => api('POST', `/api/${name}/rerun`, { productId: id, step }))();
+  });
+}
+
+async function showDetails(name, id) {
+  try {
+    const d = await api('GET', `/api/${name}/details/${id}`);
+    $('#modal-title').textContent = d.name;
+    const media = (list, video) => list.length ? `<div class="media-row">${list.map(m => `<figure>${video ? `<video src="${m.url}" controls preload="metadata"></video>` : `<a href="${m.url}" target="_blank"><img src="${m.url}"></a>`}<figcaption>${esc(m.label)}</figcaption></figure>`).join('')}</div>` : '<p class="muted">Chưa có.</p>';
+    $('#modal-body').innerHTML = `
+      ${d.finalVideoUrl ? `<h3>Video cuối</h3><div class="media-row"><video src="${d.finalVideoUrl}" controls style="max-height:420px"></video></div>` : ''}
+      <h3>Ảnh</h3>${media(d.images || [])}
+      <h3>Video cảnh</h3>${media(d.clips || [], true)}
+      ${(d.texts || []).filter(t => t.text).map(t => `<h3>${esc(t.label)}</h3><pre class="box">${esc(t.text)}</pre>`).join('')}
+      ${(d.json || []).map(j => `<h3>${esc(j.label)}</h3><pre class="box">${esc(JSON.stringify(j.data, null, 2))}</pre>`).join('')}
+      <p class="muted">Thư mục: ${esc(d.outputDir)}</p>`;
+    $('#modal').classList.remove('hidden');
+  } catch (e) { alert(e.message); }
+}
+$('#modal-close').addEventListener('click', closeModal);
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+function closeModal() { $('#modal').classList.add('hidden'); $('#modal-body').innerHTML = ''; }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Nhật ký
+// ---------------------------------------------------------------------------------------------------------------------
+function logLine(entry) {
+  const t = entry.text || '';
+  const cls = /❌|lỗi|LỖI|⛔/.test(t) ? 'e' : /⚠️/.test(t) ? 'w' : /✓|🎉|🏁/.test(t) ? 's' : '';
+  return `<div class="${cls}"><span class="t">[${esc(entry.time)}]</span> ${esc(t)}</div>`;
+}
+function renderLog(scope) {
+  const el = $(`#log-${scope}`);
+  if (!el) return;
+  el.innerHTML = (state.logs[scope] || []).map(logLine).join('');
+  el.scrollTop = el.scrollHeight;
+}
+function appendLog(scope, entry) {
+  const list = state.logs[scope] || (state.logs[scope] = []);
+  list.push(entry);
+  if (list.length > 500) list.shift();
+  const el = $(`#log-${scope}`);
+  if (!el) return;
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+  el.insertAdjacentHTML('beforeend', logLine(entry));
+  while (el.childElementCount > 500) el.firstElementChild.remove();
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tài khoản Muse
+// ---------------------------------------------------------------------------------------------------------------------
+const fmtTime = t => t ? new Date(t).toLocaleString('vi-VN', { hour12: false, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+const FEATURE_NAME = { sale: 'Sale', review: 'Review' };
+
+function renderAccounts() {
+  const { list, summary } = state.accounts;
+  $('#muse-count').textContent = `${summary.usable || 0}/${summary.total || 0}`;
+  $('#acc-summary').textContent = `${summary.total || 0} tài khoản · ${summary.usable || 0} dùng được · ${summary.busy || 0} đang bận${summary.recheck ? ` · ${summary.recheck} chờ kiểm tra lại` : ''}`;
+  const box = $('#acc-list');
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">Chưa có tài khoản Muse. Bấm "Đăng nhập tài khoản mới" hoặc "Nhập từ multi-muse-ai".</div>';
+    return;
+  }
+  box.innerHTML = list.map(a => {
+    const cls = a.usable ? 'ok' : (a.lease || a.checking) ? 'busy' : 'bad';
+    const u = a.usage;
+    const usage = u ? `<div class="usage">
+        ${esc(u.plan || 'Gói')}: <b>${u.planUsed ?? '?'}%</b> đã dùng${u.extraUsed !== undefined ? ` · ${esc(u.extraName)}: ${u.extraUsed}%` : ''}
+        <div class="bar"><div style="width:${Math.min(100, u.planUsed || 0)}%;background:${(u.planUsed || 0) >= 100 ? 'var(--bad)' : (u.planUsed || 0) >= 80 ? 'var(--warn)' : 'var(--ok)'}"></div></div>
+        ${a.resetAtText ? `Đặt lại: <b>${esc(a.resetAtText)}</b> · ` : (u.reset ? `${esc(u.reset)} · ` : '')}đọc lúc ${fmtTime(u.checkedAt) || '?'}${a.lastCheckAt ? ` · kiểm tra lúc ${fmtTime(a.lastCheckAt)}` : ''}
+      </div>` : '<div class="usage">Chưa đọc được hạn mức.</div>';
+    const hist = (a.history || []).map(h => `<div class="${h.ok ? '' : 'bad'}">${fmtTime(h.at)} ${h.feature ? `[${FEATURE_NAME[h.feature] || h.feature}]` : ''} ${esc(h.product || '')} ${esc(h.scene || '')} ${h.ok ? '✓' : `✗ ${esc(h.error || '')}`}</div>`).join('');
+    return `<div class="acc ${cls}" data-id="${a.id}">
+      <div class="acc-top"><span class="acc-name">${esc(a.name)}</span>${a.group ? `<span class="pill">${esc(a.group)}</span>` : ''}
+        <label class="muted" style="font-size:12px"><input type="checkbox" data-acc="toggle" ${a.enabled ? 'checked' : ''}> bật</label></div>
+      <div class="acc-reason ${cls}">${a.checking ? 'Đang kiểm tra…' : esc(a.reason)}</div>
+      ${a.block && a.block.msg ? `<div class="p-err">${esc(a.block.msg)}</div>` : (a.lastError && !a.usable ? `<div class="p-err">${esc(a.lastError)}</div>` : '')}
+      ${a.usageError ? `<div class="p-err">⚠️ ${esc(a.usageError)} — số liệu dưới đây có thể là số cũ</div>` : ''}
+      ${usage}
+      <div class="muted" style="font-size:12px">Tuần này: <b>${a.week ? a.week.count : 0}</b> video · Tổng: ${a.done || 0}${a.lastOkAt ? ` · thành công gần nhất ${fmtTime(a.lastOkAt)}` : ''}</div>
+      <div class="acc-actions">
+        <button class="btn small" data-acc="check">Kiểm tra</button>
+        ${a.block ? '<button class="btn small" data-acc="unblock">Bỏ khoá</button>' : ''}
+        <button class="btn small" data-acc="browser">Mở Muse</button>
+        <button class="btn small" data-acc="relogin">Đăng nhập lại</button>
+        <button class="btn small" data-acc="rename">Đổi tên</button>
+        <button class="btn small danger" data-acc="delete">Xoá</button>
+      </div>
+      ${hist ? `<div class="hist">${hist}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+$('#acc-list').addEventListener('click', e => {
+  const act = e.target.dataset.acc;
+  if (!act || act === 'toggle') return;
+  const id = e.target.closest('.acc').dataset.id;
+  const acc = state.accounts.list.find(a => a.id === id) || {};
+  const go = {
+    check: () => api('POST', `/api/accounts/${id}/check`),
+    unblock: () => api('POST', `/api/accounts/${id}/unblock`),
+    browser: () => api('POST', `/api/accounts/${id}/browser`),
+    relogin: () => { alert('Một cửa sổ Chrome sẽ mở: đăng nhập Muse rồi đóng cửa sổ đó.'); return api('POST', '/api/accounts/login', { id }); },
+    rename: () => { const n = prompt('Tên mới', acc.name); return n ? api('PATCH', `/api/accounts/${id}`, { name: n }) : null; },
+    delete: () => confirm(`Xoá tài khoản "${acc.name}"?`) ? api('DELETE', `/api/accounts/${id}`) : null
+  }[act];
+  if (go) run(go)();
+});
+$('#acc-list').addEventListener('change', e => {
+  if (e.target.dataset.acc !== 'toggle') return;
+  const id = e.target.closest('.acc').dataset.id;
+  run(() => api('PATCH', `/api/accounts/${id}`, { enabled: e.target.checked }))();
+});
+$('#acc-login').addEventListener('click', run(async () => {
+  const name = prompt('Tên tài khoản (để trống = tự đặt)') ;
+  if (name === null) return;
+  alert('Một cửa sổ Chrome sẽ mở: đăng nhập Muse rồi đóng cửa sổ đó, tài khoản sẽ được lưu.');
+  await api('POST', '/api/accounts/login', { name });
+}));
+$('#acc-add-cookie').addEventListener('click', () => {
+  $('#modal-title').textContent = 'Thêm tài khoản Muse bằng cookie';
+  $('#modal-body').innerHTML = `
+    <div class="field"><label>Tên</label><input type="text" id="ck-name"></div>
+    <div class="field"><label>Nhóm (tuỳ chọn)</label><input type="text" id="ck-group"></div>
+    <div class="field"><label>Cookie (JSON xuất từ extension cookie, hoặc chuỗi "a=b; c=d")</label><textarea id="ck-cookie" style="min-height:160px"></textarea></div>
+    <button class="btn primary" id="ck-save">Thêm</button>`;
+  $('#modal').classList.remove('hidden');
+  $('#ck-save').addEventListener('click', run(async () => {
+    await api('POST', '/api/accounts', { name: $('#ck-name').value, group: $('#ck-group').value, cookie: $('#ck-cookie').value });
+    closeModal();
+  }));
+});
+$('#acc-import').addEventListener('click', run(async () => {
+  const r = await api('POST', '/api/accounts/import');
+  alert(`Đã nhập ${r.added} tài khoản mới từ multi-muse-ai.`);
+}));
+$('#acc-check-all').addEventListener('click', run(() => api('POST', '/api/accounts/check-all')));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Cài đặt
+// ---------------------------------------------------------------------------------------------------------------------
+const SETTINGS_SCHEMA = [
+  { title: 'Chung', fields: [
+    ['pipeline_ahead', 'Số sản phẩm gối đầu', 'number', 'Bao nhiêu sản phẩm được làm trước bước sau (0 = tuần tự hẳn). Mỗi bước vẫn chỉ 1 sản phẩm một lúc.'],
+    ['muse_scene_timeout_min', 'Thời gian chờ 1 video Muse (phút)', 'number'],
+    ['headless', 'Chạy Muse ẩn (không hiện cửa sổ)', 'bool'],
+    ['notify', 'Thông báo Windows khi xong / dừng', 'bool'],
+    ['chrome_profile', 'Profile Chrome', 'text', 'Tên hoặc thư mục profile Chrome đã đăng nhập ChatGPT + Google Flow (start_tool.bat dùng).'],
+    ['port', 'Cổng server (cần khởi động lại)', 'number']
+  ] },
+  { title: 'Video Sale', prefix: 'sale', fields: [
+    ['content_dir', 'Thư mục ảnh content', 'text'],
+    ['product_dir', 'Thư mục ảnh sản phẩm', 'text'],
+    ['output_dir', 'Thư mục kết quả', 'text'],
+    ['chatgpt_content_urls', 'Link chat ChatGPT viết content (mỗi dòng 1 link, xoay vòng)', 'lines'],
+    ['chatgpt_motion_url', 'Link chat ChatGPT viết motion', 'text'],
+    ['content_prompt', 'Prompt content', 'textarea'],
+    ['content_max_syllables', 'Số âm tiết tối đa mỗi đoạn (trống = tự tính)', 'text'],
+    ['motion_prompt_prefix', 'Thêm vào đầu prompt motion', 'textarea'],
+    ['motion_prompt_suffix', 'Thêm vào cuối prompt motion', 'textarea'],
+    ['flow_url', 'Link Google Flow', 'text'],
+    ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
+    ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
+    ['museai_clip_seconds', 'Độ dài 1 clip (giây)', 'number'],
+    ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
+    ['merge_video', 'Ghép video cuối', 'bool'],
+    ['normalize_output', 'Chuẩn hoá video cuối (encode lại)', 'bool']
+  ] },
+  { title: 'Video Review', prefix: 'review', fields: [
+    ['input_dir', 'Thư mục đầu vào', 'text'],
+    ['output_dir', 'Thư mục kết quả', 'text'],
+    ['flow_url', 'Link Google Flow', 'text'],
+    ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
+    ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
+    ['use_global_reviewer', 'Dùng 1 người review cho mọi sản phẩm', 'bool'],
+    ['global_reviewer_path', 'Ảnh người review', 'reviewer'],
+    ['broll_enabled', 'Có B-roll', 'bool'],
+    ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (Muse tự chèn)|overlay=Video B-roll riêng chèn lên'],
+    ['scene_decor', 'Trang trí theo mùa (tuỳ chọn)', 'text'],
+    ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
+    ['merge_video', 'Ghép video cuối', 'bool']
+  ] }
+];
+
+function getPath(obj, prefix, key) { return prefix ? (obj[prefix] || {})[key] : obj[key]; }
+
+function renderSettings() {
+  const s = state.settings;
+  $('#settings-form').innerHTML = SETTINGS_SCHEMA.map(group => `<div class="card"><h4>${group.title}</h4>${group.fields.map(([key, label, type, help]) => {
+    const v = getPath(s, group.prefix, key);
+    const id = `set-${group.prefix || 'g'}-${key}`;
+    let input;
+    if (type === 'bool') input = `<input type="checkbox" id="${id}" ${v ? 'checked' : ''}>`;
+    else if (type === 'textarea') input = `<textarea id="${id}">${esc(v || '')}</textarea>`;
+    else if (type === 'lines') input = `<textarea id="${id}">${esc((v || []).join('\n'))}</textarea>`;
+    else if (type === 'reviewer') input = `<div><input type="file" id="${id}" accept="image/*"><div class="muted" style="font-size:12px">${esc(v || 'chưa có')}</div>${v ? `<img class="reviewer-img" src="/api/review/reviewer-image?t=${Date.now()}">` : ''}</div>`;
+    else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
+    else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
+    return `<div class="field"><label for="${id}" title="${esc(help || '')}">${esc(label)}</label>${input}</div>`;
+  }).join('')}</div>`).join('');
+  const file = $('#set-review-global_reviewer_path');
+  if (file) file.addEventListener('change', run(async () => {
+    if (!file.files[0]) return;
+    const fd = new FormData();
+    fd.append('image', file.files[0]);
+    await api('POST', '/api/review/upload-reviewer', fd);
+    toast('Đã lưu ảnh người review');
+  }));
+}
+
+$('#save-settings').addEventListener('click', run(async () => {
+  const patch = {};
+  for (const group of SETTINGS_SCHEMA) {
+    const target = group.prefix ? (patch[group.prefix] = {}) : patch;
+    for (const [key, , type] of group.fields) {
+      if (type === 'reviewer') continue;
+      const el = $(`#set-${group.prefix || 'g'}-${key}`);
+      if (!el) continue;
+      if (type === 'bool') target[key] = el.checked;
+      else if (type === 'number') target[key] = el.value === '' ? '' : Number(el.value);
+      else if (type === 'lines') target[key] = el.value.split('\n').map(x => x.trim()).filter(Boolean);
+      else target[key] = el.value;
+    }
+  }
+  state.settings = await api('POST', '/api/settings', patch);
+  toast('Đã lưu cài đặt ✓');
+}));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Header + cảnh báo
+// ---------------------------------------------------------------------------------------------------------------------
+function renderExtension() {
+  const el = $('#ext-status');
+  el.textContent = state.extension.connected ? `Extension: đã kết nối${state.extension.version ? ` v${state.extension.version}` : ''}` : 'Extension: CHƯA kết nối';
+  el.className = `chip ${state.extension.connected ? 'ok' : 'bad'}`;
+}
+function addAlert(title, message) {
+  const div = document.createElement('div');
+  div.className = 'alert';
+  div.innerHTML = `<div class="grow"><b>${esc(title)}</b>\n${esc(message || '')}</div><button class="btn small">✕</button>`;
+  div.querySelector('button').addEventListener('click', () => div.remove());
+  $('#alerts').prepend(div);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tải trạng thái + WebSocket
+// ---------------------------------------------------------------------------------------------------------------------
+async function loadState() {
+  const s = await api('GET', '/api/state');
+  state.settings = s.settings;
+  state.extension = s.extension;
+  state.accounts = s.accounts;
+  for (const name of FEATURES) {
+    state.features[name] = s.features[name];
+    state.logs[name] = s.features[name].logs || [];
+  }
+  state.logs.muse = s.museLogs || [];
+  state.logs.system = s.systemLogs || [];
+  for (const name of FEATURES) { renderFeatureState(name); renderProducts(name); renderLog(name); }
+  renderLog('muse'); renderLog('system');
+  renderAccounts(); renderSettings(); renderExtension();
+}
+
+function connectWs() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  const wsEl = $('#ws-status');
+  ws.onopen = () => { wsEl.textContent = 'Server: đã kết nối'; wsEl.className = 'chip ok'; loadState().catch(() => {}); };
+  ws.onclose = () => { wsEl.textContent = 'Server: mất kết nối'; wsEl.className = 'chip bad'; setTimeout(connectWs, 2000); };
+  ws.onmessage = ev => {
+    const { type, data } = JSON.parse(ev.data);
+    switch (type) {
+      case 'log': appendLog(data.scope, data); break;
+      case 'product': updateProduct(data.feature, data.product); break;
+      case 'queue': state.features[data.feature].products = data.products; renderProducts(data.feature); break;
+      case 'status': Object.assign(state.features[data.feature], data); renderFeatureState(data.feature); break;
+      case 'accounts': state.accounts = data; renderAccounts(); break;
+      case 'extension': state.extension = data; renderExtension(); break;
+      case 'settings': state.settings = data; break;
+      case 'alert': addAlert(data.title, data.message); break;
+      // Server không liên lạc được extension: nhờ content_dashboard.js đánh thức service worker
+      case 'wake': window.postMessage({ type: 'SUPER_TOOL_WAKE_EXTENSION' }, '*'); break;
+    }
+  };
+}
+
+FEATURES.forEach(buildFeaturePage);
+connectWs();

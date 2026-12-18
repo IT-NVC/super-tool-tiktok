@@ -1,0 +1,349 @@
+// SUPER TOOL — gộp tool-ai-sale (Video Sale) và tool-ai-review (Video Review) vào 1 ứng dụng.
+// - Mỗi tính năng có runner riêng → chạy được cả 2 cùng lúc. Trong 1 tính năng: mỗi bước 1 sản phẩm, gối đầu.
+// - ChatGPT + Google Flow qua Chrome Extension (chrome_extension/), video qua Muse AI bằng Playwright (muse/),
+//   nhiều tài khoản Muse, theo dõi hạn mức tuần và tự dùng lại tài khoản khi hạn mức được đặt lại.
+// - Lỗi khi tạo video (hết hạn mức, quốc gia không hỗ trợ, cookie hết hạn...) → dừng tính năng đó + thông báo.
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
+const { WebSocketServer } = require('ws');
+
+const Logger = require('./core/logger');
+const ExtensionBridge = require('./core/extensionBridge');
+const { systemNotify, revealPath, openBrowser } = require('./core/notify');
+const { MuseAccountPool } = require('./muse/accountPool');
+const museLib = require('./muse/muse');
+const { SaleFeature, RERUN_OPTIONS: SALE_RERUN } = require('./features/sale/saleFeature');
+const { ReviewFeature, RERUN_OPTIONS: REVIEW_RERUN } = require('./features/review/reviewFeature');
+const SaleStitcher = require('./features/sale/videoStitcher');
+const ReviewStitcher = require('./features/review/videoStitcher');
+
+const ROOT = __dirname;
+const SETTINGS_FILE = path.join(ROOT, 'config', 'settings.json');
+const EXAMPLE_FILE = path.join(ROOT, 'config', 'settings.example.json');
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Cài đặt
+// ---------------------------------------------------------------------------------------------------------------------
+function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; } }
+function mergeDeep(base, extra) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(extra || {})) {
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]) ? mergeDeep(base[k], v) : v;
+  }
+  return out;
+}
+let settings = mergeDeep(readJson(EXAMPLE_FILE) || {}, readJson(SETTINGS_FILE) || {});
+if (!fs.existsSync(SETTINGS_FILE)) fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+function saveSettings(patch) {
+  settings = mergeDeep(settings, patch);
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+  broadcast('settings', settings);
+}
+const getSettings = () => settings;
+const PORT = Number(process.env.PORT) || Number(settings.port) || 3300;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Dịch vụ
+// ---------------------------------------------------------------------------------------------------------------------
+const dashboards = new Set();
+function broadcast(type, data) {
+  const msg = JSON.stringify({ type, data });
+  for (const ws of dashboards) { if (ws.readyState === 1) { try { ws.send(msg); } catch (e) {} } }
+}
+
+const logger = new Logger(path.join(ROOT, 'logs'), broadcast);
+const sysLog = logger.scoped('system');
+const bridge = new ExtensionBridge(sysLog);
+const notify = (title, msg) => { if (settings.notify !== false) systemNotify(title, msg, 'Super Tool'); };
+
+const pool = new MuseAccountPool({ dataDir: path.join(ROOT, 'data'), logger: logger.scoped('muse'), getSettings });
+
+const features = {
+  sale: new SaleFeature({
+    root: ROOT, logger: logger.scoped('sale'), bridge, pool,
+    stitcher: new SaleStitcher(m => logger.write('sale', m)),
+    getConfig: () => settings.sale || {}, getSettings, notify
+  }),
+  review: new ReviewFeature({
+    root: ROOT, logger: logger.scoped('review'), bridge, pool,
+    stitcher: new ReviewStitcher(m => logger.write('review', m)),
+    getConfig: () => settings.review || {}, getSettings, notify
+  })
+};
+const RERUN = { sale: SALE_RERUN, review: REVIEW_RERUN };
+
+const publicProduct = p => {
+  const { contentText, ...rest } = p;
+  return rest;
+};
+function featureState(name) {
+  const f = features[name];
+  return {
+    ...f.status(),
+    title: f.title,
+    steps: f.steps(),
+    rerunOptions: RERUN[name],
+    products: f.queue.map(publicProduct),
+    logs: logger.recent[name] || []
+  };
+}
+function accountsState() { return { list: pool.list(), summary: pool.summary() }; }
+
+for (const [name, f] of Object.entries(features)) {
+  f.on('product', p => broadcast('product', { feature: name, product: publicProduct(p) }));
+  f.on('queue', () => broadcast('queue', { feature: name, products: f.queue.map(publicProduct) }));
+  f.on('status', () => broadcast('status', { feature: name, ...f.status() }));
+  f.on('finished', ({ stoppedByError, reason }) => {
+    if (stoppedByError) broadcast('alert', { feature: name, title: `${f.title} đã DỪNG`, message: reason });
+  });
+}
+let accountsTimer = null;
+pool.on('changed', () => {
+  if (accountsTimer) return;
+  accountsTimer = setTimeout(() => { accountsTimer = null; broadcast('accounts', accountsState()); }, 300);
+});
+pool.on('alert', ({ title, message }) => {
+  notify(title, message);
+  broadcast('alert', { feature: 'muse', title, message });
+});
+bridge.on('connection', connected => broadcast('extension', { connected, version: bridge.version }));
+bridge.on('wake', () => broadcast('wake', {}));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------------------------------------------------
+const app = express();
+app.use(express.json({ limit: '20mb' }));
+app.use(express.static(path.join(ROOT, 'public')));
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+
+// File kết quả: /files/sale/... và /files/review/... (thư mục output lấy theo cài đặt hiện tại)
+app.use('/files/:feature', (req, res, next) => {
+  const f = features[req.params.feature];
+  if (!f) return next();
+  express.static(f.outBase())(req, res, () => res.status(404).end());
+});
+
+const wrap = fn => async (req, res) => {
+  try {
+    const out = await fn(req, res);
+    if (!res.headersSent) res.json(out === undefined ? { ok: true } : out);
+  } catch (e) {
+    if (!res.headersSent) res.status(400).json({ error: e.message });
+  }
+};
+const featureOf = req => {
+  const f = features[req.params.feature];
+  if (!f) throw new Error('Tính năng không tồn tại');
+  return f;
+};
+
+app.get('/api/state', wrap(() => ({
+  port: PORT,
+  settings,
+  extension: { connected: bridge.isConnected(), version: bridge.version },
+  features: { sale: featureState('sale'), review: featureState('review') },
+  accounts: accountsState(),
+  systemLogs: logger.recent.system || [],
+  museLogs: logger.recent.muse || []
+})));
+
+app.get('/api/settings', wrap(() => settings));
+app.post('/api/settings', wrap(req => {
+  const patch = req.body || {};
+  if (patch.port !== undefined && Number(patch.port) !== PORT) sysLog.warn('Đổi cổng cần khởi động lại server.');
+  saveSettings(patch);
+  return settings;
+}));
+
+app.post('/api/:feature/scan', wrap(req => {
+  const f = featureOf(req);
+  const out = f.scan();
+  return { ...out, products: f.queue.map(publicProduct) };
+}));
+app.post('/api/:feature/start', wrap(req => { featureOf(req).startBatch(); }));
+app.post('/api/:feature/pause', wrap(req => { featureOf(req).pause(); }));
+app.post('/api/:feature/resume', wrap(req => { featureOf(req).resume(); }));
+app.post('/api/:feature/stop', wrap(req => { featureOf(req).stop(); }));
+app.post('/api/:feature/rerun', wrap(req => { featureOf(req).rerunProduct(req.body.productId, req.body.step); }));
+app.post('/api/:feature/rerun-failed', wrap(req => { featureOf(req).rerunFailed(); }));
+app.get('/api/:feature/details/:id', wrap(req => featureOf(req).details(req.params.id)));
+app.post('/api/:feature/open-folder', wrap(req => {
+  const f = featureOf(req);
+  const which = (req.body && req.body.which) || 'output';
+  let target = f.outBase();
+  if (which === 'product' && req.body.productId) {
+    const p = f.queue.find(x => x.id === req.body.productId);
+    if (p) target = f.productDir(p);
+  } else if (which !== 'output') {
+    const cfg = f.config;
+    const key = { content: 'content_dir', product: 'product_dir', input: 'input_dir' }[which];
+    if (key && cfg[key]) target = f.resolve(cfg[key]);
+  }
+  fs.mkdirSync(target, { recursive: true });
+  revealPath(target);
+}));
+
+// Ảnh base của Flow (Video Sale) gửi thẳng qua HTTP từ extension
+app.post('/api/sale/upload-image', upload.single('image'), wrap(req => {
+  const { slug, kind } = req.body || {};
+  if (!req.file || !slug) throw new Error('Thiếu file ảnh hoặc slug.');
+  const safeSlug = path.basename(String(slug));
+  const safeKind = String(kind || 'base_image').replace(/[^a-z0-9_]/gi, '');
+  const dir = path.join(features.sale.outBase(), safeSlug, 'assets');
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, `${safeKind}.png`);
+  fs.writeFileSync(dest, req.file.buffer);
+  logger.write('sale', `✓ Đã nhận ${safeKind}.png cho "${safeSlug}"`);
+  return { success: true };
+}));
+
+// Ảnh người review dùng chung (Video Review)
+app.post('/api/review/upload-reviewer', upload.single('image'), wrap(req => {
+  if (!req.file) throw new Error('Chưa chọn ảnh.');
+  const ext = (path.extname(req.file.originalname || '') || '.png').toLowerCase().replace(/[^.a-z]/g, '');
+  const rel = `uploads/global_reviewer_${Date.now()}${ext}`;
+  fs.mkdirSync(path.join(ROOT, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(ROOT, rel), req.file.buffer);
+  saveSettings({ review: { global_reviewer_path: rel, use_global_reviewer: true } });
+  return { path: rel };
+}));
+app.get('/api/review/reviewer-image', (req, res) => {
+  const p = settings.review && settings.review.global_reviewer_path;
+  const file = p && path.resolve(ROOT, p);
+  if (!file || !fs.existsSync(file)) return res.status(404).end();
+  res.sendFile(file);
+});
+
+// ---- Tài khoản Muse ----
+const accountOf = req => {
+  const acc = pool.get(req.params.id);
+  if (!acc) throw new Error('Không tìm thấy tài khoản');
+  return acc;
+};
+app.get('/api/accounts', wrap(() => accountsState()));
+app.post('/api/accounts', wrap(req => {
+  const acc = pool.add(req.body || {});
+  return pool.publicAccount(acc);
+}));
+app.post('/api/accounts/login', wrap(async req => pool.publicAccount(await pool.login(req.body || {}))));
+app.post('/api/accounts/check-all', wrap(() => { pool.checkAll().catch(() => {}); }));
+app.post('/api/accounts/import', wrap(req => {
+  const file = (req.body && req.body.file) || path.join(ROOT, '..', 'multi-muse-ai', 'data', 'accounts.json');
+  if (!fs.existsSync(file)) throw new Error(`Không thấy file ${file}`);
+  return { added: pool.importFrom(file) };
+}));
+app.patch('/api/accounts/:id', wrap(async req => pool.publicAccount(await pool.update(req.params.id, req.body || {}))));
+app.delete('/api/accounts/:id', wrap(async req => { await pool.remove(req.params.id); }));
+app.post('/api/accounts/:id/check', wrap(async req => {
+  const acc = accountOf(req);
+  await pool.check(acc);
+  return pool.publicAccount(acc);
+}));
+app.post('/api/accounts/:id/unblock', wrap(req => pool.publicAccount(pool.unblock(req.params.id))));
+app.post('/api/accounts/:id/browser', wrap(req => { pool.openBrowser(req.params.id); }));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WebSocket: /extension (Chrome Extension), /ws (giao diện)
+// ---------------------------------------------------------------------------------------------------------------------
+const server = http.createServer(app);
+const wssExt = new WebSocketServer({ noServer: true, maxPayload: 200 * 1024 * 1024 });
+const wssUi = new WebSocketServer({ noServer: true });
+server.on('upgrade', (req, socket, head) => {
+  const url = (req.url || '').split('?')[0];
+  if (url === '/extension') wssExt.handleUpgrade(req, socket, head, ws => wssExt.emit('connection', ws, req));
+  else if (url === '/ws') wssUi.handleUpgrade(req, socket, head, ws => wssUi.emit('connection', ws, req));
+  else socket.destroy();
+});
+
+wssUi.on('connection', ws => {
+  dashboards.add(ws);
+  ws.on('close', () => dashboards.delete(ws));
+  ws.on('error', () => {});
+});
+
+function saveDebugScreenshot(msg) {
+  if (!msg.base64) return;
+  const feature = msg.feature || bridge.featureOf(msg.jobId) || 'system';
+  const base = features[feature] ? features[feature].outBase() : path.join(ROOT, 'output');
+  const dir = path.join(base, '_debug');
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}_${String(msg.jobId || 'job').replace(/[^\w-]/g, '')}_${String(msg.name || 'shot').replace(/[^\w-]/g, '')}.png`;
+  fs.writeFile(path.join(dir, name), Buffer.from(msg.base64, 'base64'), () => {});
+  logger.write(feature in features ? feature : 'system', `📸 Ảnh chụp màn hình lỗi: ${path.join(path.relative(ROOT, dir), name)}`);
+}
+
+wssExt.on('connection', ws => {
+  bridge.setSocket(ws);
+  sysLog.success('Chrome Extension đã kết nối.');
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('message', raw => {
+    let msg;
+    try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
+    ws.isAlive = true;
+    if (msg.type === 'EXTENSION_REGISTER') {
+      bridge.setSocket(ws, msg.version);
+      return;
+    }
+    if (msg.type === 'HEARTBEAT') { try { ws.send(JSON.stringify({ type: 'HEARTBEAT_ACK' })); } catch (e) {} return; }
+    if (msg.type === 'PONG') return;
+    if (msg.type === 'LOG') {
+      const feature = msg.feature || bridge.featureOf(msg.jobId);
+      if (msg.message) logger.write(features[feature] ? feature : 'system', `[Chrome] ${msg.message}`);
+      return;
+    }
+    if (msg.type === 'DEBUG_SCREENSHOT') { saveDebugScreenshot(msg); return; }
+    bridge.handleMessage(msg);
+  });
+  ws.on('close', () => {
+    if (bridge.socket === ws) {
+      bridge.setSocket(null);
+      sysLog.warn('Chrome Extension mất kết nối (đang chờ kết nối lại).');
+    }
+  });
+  ws.on('error', () => {});
+});
+
+// Ping extension mỗi 20s: kết nối chết thì đóng để extension nối lại
+setInterval(() => {
+  for (const ws of wssExt.clients) {
+    if (!ws.isAlive) { try { ws.terminate(); } catch (e) {} continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (e) {}
+  }
+}, 20000);
+
+// ---------------------------------------------------------------------------------------------------------------------
+server.on('error', err => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[LỖI] Cổng ${PORT} đang được dùng (Super Tool đã chạy rồi?). Đổi "port" trong config/settings.json.`);
+    process.exit(1);
+  }
+  throw err;
+});
+server.listen(PORT, () => {
+  sysLog.success(`Super Tool đang chạy: http://localhost:${PORT}`);
+  const s = pool.summary();
+  sysLog.log(`Tài khoản Muse: ${s.total || 0} tài khoản, ${s.usable || 0} dùng được.`);
+  if (process.argv.includes('--open')) openBrowser(`http://localhost:${PORT}`);
+  // Nạp sẵn danh sách sản phẩm của 2 tính năng (trạng thái lấy từ đĩa)
+  for (const f of Object.values(features)) { try { f.scan(); } catch (e) { f.warn(`Không quét được đầu vào: ${e.message}`); } }
+});
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  sysLog.log('Đang tắt Super Tool...');
+  for (const f of Object.values(features)) { try { if (f.isRunning) f.stop(); } catch (e) {} }
+  try { await pool.shutdown(); } catch (e) {}
+  try { await museLib.shutdown(); } catch (e) {}
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('unhandledRejection', err => sysLog.error(`Lỗi chưa xử lý: ${err && err.message ? err.message : err}`));

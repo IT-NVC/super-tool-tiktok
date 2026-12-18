@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi" data-app="super-tool">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Super Tool — Video Sale + Video Review</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Super Tool</div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="sale" class="active">Video Sale <span class="run-dot" id="dot-sale"></span></button>
+      <button data-tab="review">Video Review <span class="run-dot" id="dot-review"></span></button>
+      <button data-tab="accounts">Tài khoản Muse <span class="pill" id="muse-count">0</span></button>
+      <button data-tab="settings">Cài đặt</button>
+    </nav>
+    <div class="status-area">
+      <span class="chip" id="ext-status">Extension: …</span>
+      <span class="chip" id="ws-status">Server: …</span>
+    </div>
+  </header>
+
+  <div id="alerts"></div>
+
+  <main>
+    <section class="tab-page active" id="page-sale"></section>
+    <section class="tab-page" id="page-review"></section>
+
+    <section class="tab-page" id="page-accounts">
+      <div class="toolbar">
+        <button class="btn primary" id="acc-login">+ Đăng nhập tài khoản mới</button>
+        <button class="btn" id="acc-add-cookie">+ Thêm bằng cookie</button>
+        <button class="btn" id="acc-import">Nhập từ multi-muse-ai</button>
+        <button class="btn" id="acc-check-all">Kiểm tra tất cả</button>
+        <span class="muted" id="acc-summary"></span>
+      </div>
+      <p class="hint">
+        Mỗi sản phẩm lấy 1 tài khoản đang hoạt động (ưu tiên tài khoản dùng ít hạn mức nhất). Tài khoản hết hạn mức tuần bị
+        tạm khoá tới ngày đặt lại rồi <b>tự kiểm tra lại và dùng tiếp</b>. Video Sale và Video Review chạy cùng lúc dùng
+        2 tài khoản khác nhau. Lỗi khi tạo video (hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn…) → dừng tính năng đó và
+        báo lỗi.
+      </p>
+      <div class="acc-grid" id="acc-list"></div>
+      <h3>Nhật ký Muse</h3>
+      <div class="log" id="log-muse"></div>
+    </section>
+
+    <section class="tab-page" id="page-settings">
+      <div class="settings" id="settings-form"></div>
+      <div class="toolbar"><button class="btn primary" id="save-settings">Lưu cài đặt</button><span class="muted" id="settings-msg"></span></div>
+      <h3>Nhật ký hệ thống</h3>
+      <div class="log" id="log-system"></div>
+    </section>
+  </main>
+
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <div class="modal-head"><h3 id="modal-title"></h3><button class="btn small" id="modal-close">✕</button></div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
