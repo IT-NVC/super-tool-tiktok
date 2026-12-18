@@ -37,7 +37,7 @@ const NEED_CHECKS = {
     : `Không có tài khoản Muse nào dùng được để tạo video:\n${pool ? pool.describeUnavailable() : 'chưa cấu hình pool tài khoản'}`),
   extension: ({ bridge }) => (bridge && bridge.isConnected()
     ? null
-    : 'Chrome Extension chưa kết nối! Cài và bật extension "Super Tool Bridge" trên Chrome trước.')
+    : 'Chrome Extension chưa kết nối! Cài và bật extension "Super Tool TikTok Bridge" trên Chrome trước.')
 };
 
 function checkNeeds(engine, ctx) {

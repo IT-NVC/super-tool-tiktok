@@ -1,8 +1,8 @@
 {
-  "name": "super-tool",
+  "name": "super-tool-tiktok",
   "version": "1.0.0",
   "private": true,
-  "description": "Super Tool: Video Sale + Video Review, ChatGPT/Google Flow qua Chrome Extension, video Muse AI nhiều tài khoản",
+  "description": "Super Tool TikTok: Video Sale + Video Review, ChatGPT/Google Flow qua Chrome Extension, video Muse AI nhiều tài khoản",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

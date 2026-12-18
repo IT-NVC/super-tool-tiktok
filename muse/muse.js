@@ -1,7 +1,7 @@
 // Điều khiển muse.ai qua trình duyệt ngầm (Playwright).
 // Muse gửi chat qua WebSocket mã hoá nên không gọi API trực tiếp được —
 // tool gõ prompt vào ô chat, chờ video mới xuất hiện rồi tải blob mp4 về.
-// (Bản trong super-tool: thêm phân loại lỗi museKind, đọc thông báo toast/banner, bỏ qua lời thoại khi soi câu trả lời.)
+// (Bản trong super-tool-tiktok: thêm phân loại lỗi museKind, đọc thông báo toast/banner, bỏ qua lời thoại khi soi câu trả lời.)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');

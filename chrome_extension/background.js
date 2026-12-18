@@ -1,4 +1,4 @@
-// Super Tool Bridge — Background Service Worker (gộp extension của tool-ai-sale và tool-ai-review).
+// Super Tool TikTok Bridge — Background Service Worker (gộp extension của tool-ai-sale và tool-ai-review).
 // - 1 WebSocket tới server (ws://localhost:<port>/extension), heartbeat + phát hiện kết nối chết, outbox giữ kết quả
 //   khi đang mất kết nối, xác nhận lệnh (COMMAND_ACK) để server gửi lại khi service worker bị Chrome cho ngủ.
 // - Mỗi job (ChatGPT / Google Flow) chạy trong cửa sổ riêng của nó, không lấy focus; xong thì giữ cửa sổ lại cho job
@@ -67,9 +67,9 @@ function connectWebSocket(force = false) {
           seenCommandIds.add(msg.commandId);
           if (seenCommandIds.size > 200) seenCommandIds.delete(seenCommandIds.values().next().value);
         }
-        handleServerCommand(msg).catch(err => console.error('[Super Tool Bridge] Lỗi lệnh:', err));
+        handleServerCommand(msg).catch(err => console.error('[Super Tool TikTok Bridge] Lỗi lệnh:', err));
       } catch (err) {
-        console.error('[Super Tool Bridge] Lỗi parse message:', err);
+        console.error('[Super Tool TikTok Bridge] Lỗi parse message:', err);
       }
     };
     ws.onclose = () => {
@@ -282,7 +282,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Sự kiện job từ content script: xử lý lần lượt (ảnh của 1 cảnh phải tới server trước DONE của job)
 let contentChain = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  contentChain = contentChain.then(() => handleJobEvent(msg, sender)).catch(err => console.error('[Super Tool Bridge] Lỗi sự kiện:', err));
+  contentChain = contentChain.then(() => handleJobEvent(msg, sender)).catch(err => console.error('[Super Tool TikTok Bridge] Lỗi sự kiện:', err));
 });
 
 // Tên sự kiện content script → loại sự kiện gửi về server, và job có kết thúc không

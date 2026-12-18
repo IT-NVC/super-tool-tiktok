@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
-title Super Tool - Video Sale + Video Review
+title Super Tool TikTok - Video Sale + Video Review
 cd /d "%~dp0"
 echo ===================================================================
-echo     SUPER TOOL: VIDEO SALE + VIDEO REVIEW (Muse AI nhiều tài khoản)
+echo     SUPER TOOL TIKTOK: VIDEO SALE + VIDEO REVIEW (Muse AI nhiều tài khoản)
 echo ===================================================================
 echo.
 

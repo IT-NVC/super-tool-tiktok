@@ -146,7 +146,7 @@ class SaleFeature extends StepFeature {
   // Chạy
   // ------------------------------------------------------------------------------------------------------------------
   validateStart() {
-    if (!this.bridge.isConnected()) throw new Error('Chrome Extension chưa kết nối! Cài và bật extension "Super Tool Bridge" trên Chrome trước.');
+    if (!this.bridge.isConnected()) throw new Error('Chrome Extension chưa kết nối! Cài và bật extension "Super Tool TikTok Bridge" trên Chrome trước.');
     const urls = this.config.chatgpt_content_urls || [];
     if (!urls.length) throw new Error('Chưa nhập ChatGPT Content URLs (ít nhất 1 URL).');
     for (const u of urls) if (!/^https:\/\/chatgpt\.com\//.test(u)) throw new Error(`ChatGPT Content URL không hợp lệ: "${u}"`);

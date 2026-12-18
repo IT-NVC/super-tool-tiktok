@@ -1,4 +1,4 @@
-// Giao diện Super Tool: 2 tính năng (Video Sale, Video Review), tài khoản Muse, cài đặt. Cập nhật trực tiếp qua WebSocket.
+// Giao diện Super Tool TikTok: 2 tính năng (Video Sale, Video Review), tài khoản Muse, cài đặt. Cập nhật trực tiếp qua WebSocket.
 const state = { features: {}, accounts: { list: [], summary: {} }, settings: {}, extension: {}, logs: { sale: [], review: [], muse: [], system: [] } };
 const FEATURES = ['sale', 'review'];
 const $ = (sel, root = document) => root.querySelector(sel);

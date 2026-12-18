@@ -53,7 +53,7 @@ async function runMuseScenes(o) {
   log(`👤 Dùng tài khoản Muse "${acc.name}"${acc.usage && acc.usage.planUsed !== undefined ? ` (đã dùng ${acc.usage.planUsed}% hạn mức tuần)` : ''}`);
   // Dừng tính năng → đóng trang Muse để ngắt lượt chờ ngay
   const removeCancel = runner.addCancel(() => { pool.dropSession(acc).catch(() => {}); });
-  const tmpRoot = path.join(os.tmpdir(), 'super-tool-muse', crypto.randomUUID().slice(0, 8));
+  const tmpRoot = path.join(os.tmpdir(), 'super-tool-tiktok-muse', crypto.randomUUID().slice(0, 8));
   let current = null;
   try {
     for (const scene of scenes) {

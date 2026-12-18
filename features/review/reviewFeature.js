@@ -209,7 +209,7 @@ class ReviewFeature extends StepFeature {
   // Chạy
   // ------------------------------------------------------------------------------------------------------------------
   validateStart() {
-    if (!this.bridge.isConnected()) throw new Error('Chrome Extension chưa kết nối! Cài và bật extension "Super Tool Bridge" trên Chrome trước.');
+    if (!this.bridge.isConnected()) throw new Error('Chrome Extension chưa kết nối! Cài và bật extension "Super Tool TikTok Bridge" trên Chrome trước.');
     this.checkVideoReady();
     if (!this.queue.length) this.scan();
     if (!this.queue.some(p => p.status !== 'COMPLETED')) throw new Error('Không có sản phẩm nào cần làm (tất cả đã hoàn thành hoặc thư mục đầu vào trống).');

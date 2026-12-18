@@ -57,7 +57,7 @@ function broadcast(type, data) {
 const logger = new Logger(path.join(ROOT, 'logs'), broadcast);
 const sysLog = logger.scoped('system');
 const bridge = new ExtensionBridge(sysLog);
-const notify = (title, msg) => { if (settings.notify !== false) systemNotify(title, msg, 'Super Tool'); };
+const notify = (title, msg) => { if (settings.notify !== false) systemNotify(title, msg, 'Super Tool TikTok'); };
 
 const pool = new MuseAccountPool({ dataDir: path.join(ROOT, 'data'), logger: logger.scoped('muse'), getSettings });
 
@@ -384,13 +384,13 @@ setInterval(() => {
 // ---------------------------------------------------------------------------------------------------------------------
 server.on('error', err => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`[LỖI] Cổng ${PORT} đang được dùng (Super Tool đã chạy rồi?). Đổi "port" trong config/settings.json.`);
+    console.error(`[LỖI] Cổng ${PORT} đang được dùng (Super Tool TikTok đã chạy rồi?). Đổi "port" trong config/settings.json.`);
     process.exit(1);
   }
   throw err;
 });
 server.listen(PORT, () => {
-  sysLog.success(`Super Tool đang chạy: http://localhost:${PORT}`);
+  sysLog.success(`Super Tool TikTok đang chạy: http://localhost:${PORT}`);
   const s = pool.summary();
   sysLog.log(`Tài khoản Muse: ${s.total || 0} tài khoản, ${s.usable || 0} dùng được.`);
   if (process.argv.includes('--open')) openBrowser(`http://localhost:${PORT}`);
@@ -402,7 +402,7 @@ let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  sysLog.log('Đang tắt Super Tool...');
+  sysLog.log('Đang tắt Super Tool TikTok...');
   for (const f of Object.values(features)) { try { if (f.isRunning) f.stop(); } catch (e) {} }
   try { await pool.shutdown(); } catch (e) {}
   try { await museLib.shutdown(); } catch (e) {}

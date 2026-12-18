@@ -1,4 +1,4 @@
-# Super Tool — Video Sale + Video Review
+# Super Tool TikTok — Video Sale + Video Review
 
 Gộp **tool-ai-sale** và **tool-ai-review** vào 1 ứng dụng. Video tạo bằng **Muse AI nhiều tài khoản** (cách của multi-muse-ai)
 hoặc bằng **Google Flow (Veo)** như tool cũ: chọn riêng cho từng tính năng.
@@ -8,7 +8,7 @@ hoặc bằng **Google Flow (Veo)** như tool cũ: chọn riêng cho từng tín
 | **Video Sale** | Content (ChatGPT) → Ảnh nhân vật (Google Flow) → Motion (ChatGPT) → 3 video cảnh (Muse AI / Google Flow) → Ghép |
 | **Video Review** | Kịch bản 3 cảnh + B-roll (ChatGPT) → Ảnh (Google Flow) → Video cảnh (Muse AI / Google Flow) → Ghép UGC |
 
-- ChatGPT và Google Flow chạy qua Chrome Extension **Super Tool Bridge**, mỗi job một cửa sổ riêng không chiếm focus (chạy nền).
+- ChatGPT và Google Flow chạy qua Chrome Extension **Super Tool TikTok Bridge**, mỗi job một cửa sổ riêng không chiếm focus (chạy nền).
 - Video Muse do server tạo trực tiếp trên muse.ai bằng Playwright (ẩn), mỗi sản phẩm một tài khoản Muse.
   Video Google Flow chạy qua extension như tool cũ.
 - **Chạy được cả 2 tính năng cùng lúc.** Trong mỗi tính năng: mỗi bước chỉ 1 sản phẩm một lúc, các sản phẩm **gối đầu** nhau
@@ -19,7 +19,7 @@ hoặc bằng **Google Flow (Veo)** như tool cũ: chọn riêng cho từng tín
 
 1. Cài Node.js 20+.
 2. Chạy `setup_chrome.bat` (1 lần mỗi máy): chọn profile Chrome đã đăng nhập ChatGPT + Google Flow, thêm cờ để cửa sổ bị che vẫn chạy.
-3. Chrome → `chrome://extensions` → bật *Developer mode* → **Load unpacked** → chọn thư mục `super-tool/chrome_extension`.
+3. Chrome → `chrome://extensions` → bật *Developer mode* → **Load unpacked** → chọn thư mục `super-tool-tiktok/chrome_extension`.
    Nên **tắt** extension cũ của tool-ai-sale và tool-ai-review.
 4. Chạy `start_tool.bat` (lần đầu tự `npm install` và tải Chromium cho Playwright). Dashboard: http://localhost:3300
 
@@ -115,7 +115,7 @@ chrome_extension/flow_video_settings.js   đặt chế độ / độ phân giả
 features/sale/            Video Sale (prompt, ghép cặp file, ghép video)
 features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC)
 muse/                     muse.js (Playwright), accountPool.js (nhiều tài khoản, hạn mức tuần, khoá/tái sử dụng), museVideo.js, museErrors.js
-chrome_extension/         Super Tool Bridge (background gộp + content script của 2 tool)
+chrome_extension/         Super Tool TikTok Bridge (background gộp + content script của 2 tool)
 tests/                    npm test
 ```
 

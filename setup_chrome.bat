@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Cài đặt Chrome cho Super Tool
+title Cài đặt Chrome cho Super Tool TikTok
 set "LAUNCHER=powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\chrome_launcher.ps1""
 echo ===================================================================
 echo   CÀI ĐẶT CHROME CHO TOOL (chạy 1 lần trên mỗi máy)

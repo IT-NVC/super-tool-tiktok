@@ -1,8 +1,8 @@
-// Chèn vào Dashboard của Super Tool (localhost): báo cổng server cho extension, giữ service worker thức,
+// Chèn vào Dashboard của Super Tool TikTok (localhost): báo cổng server cho extension, giữ service worker thức,
 // và đánh thức extension khi server yêu cầu.
 (function () {
   if (!document.documentElement || !/super-tool/i.test(document.documentElement.getAttribute('data-app') || '')) {
-    // Trang localhost khác: chỉ chạy khi DOM có dấu của Super Tool (kiểm tra lại sau khi tải xong)
+    // Trang localhost khác: chỉ chạy khi DOM có dấu của Super Tool TikTok (kiểm tra lại sau khi tải xong)
     document.addEventListener('DOMContentLoaded', () => {
       if (/super-tool/i.test(document.documentElement.getAttribute('data-app') || '')) init();
     });
