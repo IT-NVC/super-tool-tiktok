@@ -260,6 +260,9 @@ function appendLog(scope, entry) {
 const fmtTime = t => t ? new Date(t).toLocaleString('vi-VN', { hour12: false, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 const FEATURE_NAME = { sale: 'Sale', review: 'Review' };
 
+// Mã quốc gia (US, JP...) → cờ
+const flag = cc => (/^[A-Z]{2}$/.test(cc || '') ? String.fromCodePoint(...[...cc].map(c => 127397 + c.charCodeAt(0))) : '');
+
 function renderAccounts() {
   const { list, summary } = state.accounts;
   $('#muse-count').textContent = `${summary.usable || 0}/${summary.total || 0}`;
@@ -285,10 +288,12 @@ function renderAccounts() {
       ${a.block && a.block.msg ? `<div class="p-err">${esc(a.block.msg)}</div>` : (a.lastError && !a.usable ? `<div class="p-err">${esc(a.lastError)}</div>` : '')}
       ${a.usageError ? `<div class="p-err">⚠️ ${esc(a.usageError)} — số liệu dưới đây có thể là số cũ</div>` : ''}
       ${usage}
+      <div class="acc-net">🌐 ${esc(a.proxyText)}${a.egress ? ` · Muse thấy: <b>${flag(a.egress.country)} ${esc(a.egress.country || '?')}</b> ${esc(a.egress.ip)}` : ''}</div>
       <div class="muted" style="font-size:12px">Tuần này: <b>${a.week ? a.week.count : 0}</b> video · Tổng: ${a.done || 0}${a.lastOkAt ? ` · thành công gần nhất ${fmtTime(a.lastOkAt)}` : ''}</div>
       <div class="acc-actions">
         <button class="btn small" data-acc="check">Kiểm tra</button>
         ${a.block ? '<button class="btn small" data-acc="unblock">Bỏ khoá</button>' : ''}
+        <button class="btn small" data-acc="proxy">Proxy</button>
         <button class="btn small" data-acc="browser">Mở Muse</button>
         <button class="btn small" data-acc="relogin">Đăng nhập lại</button>
         <button class="btn small" data-acc="rename">Đổi tên</button>
@@ -309,6 +314,12 @@ $('#acc-list').addEventListener('click', e => {
     unblock: () => api('POST', `/api/accounts/${id}/unblock`),
     browser: () => api('POST', `/api/accounts/${id}/browser`),
     relogin: () => { alert('Một cửa sổ Chrome sẽ mở: đăng nhập Muse rồi đóng cửa sổ đó.'); return api('POST', '/api/accounts/login', { id }); },
+    proxy: () => {
+      const v = prompt(`Proxy cho "${acc.name}" (Muse sẽ thấy quốc gia của proxy này):\n` +
+        '• Để trống = dùng proxy chung (tab Cài đặt)\n• direct = không dùng proxy\n' +
+        '• Dạng: http://user:pass@host:port  hoặc  host:port:user:pass  hoặc  socks5://host:port', acc.proxy || '');
+      return v === null ? null : api('PATCH', `/api/accounts/${id}`, { proxy: v });
+    },
     rename: () => { const n = prompt('Tên mới', acc.name); return n ? api('PATCH', `/api/accounts/${id}`, { name: n }) : null; },
     delete: () => confirm(`Xoá tài khoản "${acc.name}"?`) ? api('DELETE', `/api/accounts/${id}`) : null
   }[act];
@@ -322,19 +333,22 @@ $('#acc-list').addEventListener('change', e => {
 $('#acc-login').addEventListener('click', run(async () => {
   const name = prompt('Tên tài khoản (để trống = tự đặt)') ;
   if (name === null) return;
+  const proxy = prompt('Proxy của tài khoản này (để trống = dùng proxy chung, direct = không proxy).\nCửa sổ đăng nhập cũng đi qua proxy này.', '');
+  if (proxy === null) return;
   alert('Một cửa sổ Chrome sẽ mở: đăng nhập Muse rồi đóng cửa sổ đó, tài khoản sẽ được lưu.');
-  await api('POST', '/api/accounts/login', { name });
+  await api('POST', '/api/accounts/login', { name, proxy });
 }));
 $('#acc-add-cookie').addEventListener('click', () => {
   $('#modal-title').textContent = 'Thêm tài khoản Muse bằng cookie';
   $('#modal-body').innerHTML = `
     <div class="field"><label>Tên</label><input type="text" id="ck-name"></div>
     <div class="field"><label>Nhóm (tuỳ chọn)</label><input type="text" id="ck-group"></div>
+    <div class="field"><label>Proxy (trống = proxy chung, direct = không proxy)</label><input type="text" id="ck-proxy" placeholder="http://user:pass@host:port"></div>
     <div class="field"><label>Cookie (JSON xuất từ extension cookie, hoặc chuỗi "a=b; c=d")</label><textarea id="ck-cookie" style="min-height:160px"></textarea></div>
     <button class="btn primary" id="ck-save">Thêm</button>`;
   $('#modal').classList.remove('hidden');
   $('#ck-save').addEventListener('click', run(async () => {
-    await api('POST', '/api/accounts', { name: $('#ck-name').value, group: $('#ck-group').value, cookie: $('#ck-cookie').value });
+    await api('POST', '/api/accounts', { name: $('#ck-name').value, group: $('#ck-group').value, proxy: $('#ck-proxy').value, cookie: $('#ck-cookie').value });
     closeModal();
   }));
 });
@@ -351,6 +365,9 @@ const SETTINGS_SCHEMA = [
   { title: 'Chung', fields: [
     ['pipeline_ahead', 'Số sản phẩm gối đầu', 'number', 'Bao nhiêu sản phẩm được làm trước bước sau (0 = tuần tự hẳn). Mỗi bước vẫn chỉ 1 sản phẩm một lúc.'],
     ['muse_scene_timeout_min', 'Thời gian chờ 1 video Muse (phút)', 'number'],
+    ['muse_network', 'Mạng cho Muse', 'select:proxy=Proxy có sẵn (riêng từng tài khoản / proxy chung)|vpn=VPN ngoài (ExpressVPN, NordVPN… bật trên máy)', 'VPN ngoài: tool bỏ qua mọi proxy, Muse đi qua mạng của máy.'],
+    ['muse_countries', 'Quốc gia cho phép (mã 2 chữ, vd US, JP; trống = không kiểm tra)', 'text', 'Trước mỗi video tool xem Muse ra Internet từ nước nào; khác danh sách (VPN chưa bật/rớt, proxy sai nước) thì không gửi cho Muse.'],
+    ['muse_proxy', 'Proxy chung cho Muse (tài khoản không đặt proxy riêng dùng proxy này; trống = đi thẳng)', 'text', 'http://user:pass@host:port, host:port:user:pass hoặc socks5://host:port. Chỉ Muse đi qua proxy; ChatGPT và Google Flow trên Chrome không bị ảnh hưởng.'],
     ['headless', 'Chạy Muse ẩn (không hiện cửa sổ)', 'bool'],
     ['notify', 'Thông báo Windows khi xong / dừng', 'bool'],
     ['chrome_profile', 'Profile Chrome', 'text', 'Tên hoặc thư mục profile Chrome đã đăng nhập ChatGPT + Google Flow (start_tool.bat dùng).'],
@@ -407,6 +424,21 @@ function renderSettings() {
     else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
     return `<div class="field"><label for="${id}" title="${esc(help || '')}">${esc(label)}</label>${input}</div>`;
   }).join('')}</div>`).join('');
+  const net = $('#set-g-muse_network');
+  if (net) {
+    const note = document.createElement('div');
+    note.className = 'muted net-note';
+    net.closest('.field').after(note);
+    const show = () => {
+      note.innerHTML = net.value === 'vpn'
+        ? 'Bật VPN trên máy trước khi chạy và điền <b>Quốc gia cho phép</b> để tool dừng khi VPN rớt. ' +
+          'Muốn chỉ Muse đi qua VPN (ChatGPT, Flow giữ mạng thường): trong ExpressVPN → Cài đặt → <b>Split tunneling</b> → ' +
+          '"Chỉ cho phép ứng dụng đã chọn dùng VPN" → thêm trình duyệt Muse của tool:<br><code>' + esc(state.museBrowser || '(chưa cài Playwright Chromium)') + '</code>'
+        : 'Mỗi tài khoản dùng proxy riêng (nút <b>Proxy</b> trên thẻ tài khoản) hoặc proxy chung bên dưới.';
+    };
+    net.addEventListener('change', show);
+    show();
+  }
   const file = $('#set-review-global_reviewer_path');
   if (file) file.addEventListener('change', run(async () => {
     if (!file.files[0]) return;
@@ -459,6 +491,7 @@ async function loadState() {
   state.settings = s.settings;
   state.extension = s.extension;
   state.accounts = s.accounts;
+  state.museBrowser = s.museBrowser || '';
   for (const name of FEATURES) {
     state.features[name] = s.features[name];
     state.logs[name] = s.features[name].logs || [];

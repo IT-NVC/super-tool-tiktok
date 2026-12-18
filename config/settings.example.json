@@ -6,6 +6,9 @@
   "headless": true,
   "pipeline_ahead": 2,
   "muse_scene_timeout_min": 20,
+  "muse_network": "proxy",
+  "muse_countries": "",
+  "muse_proxy": "",
   "notify": true,
   "sale": {
     "content_dir": "input/sale/content",

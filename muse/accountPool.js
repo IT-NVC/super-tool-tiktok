@@ -11,12 +11,15 @@ const crypto = require('crypto');
 const EventEmitter = require('events');
 const { MuseSession, parseCookies, loginInteractive, openAccountBrowser, shutdown } = require('./muse');
 const { MuseError, KIND_LABEL } = require('./museErrors');
+const proxyLib = require('./proxy');
 
 const USAGE_TTL = 30 * 60 * 1000; // số liệu hạn mức cũ hơn 30 phút thì kiểm tra lại trước khi dùng
 const RECHECK_AFTER_RESET = 60 * 60 * 1000; // đã qua ngày đặt lại mà vẫn hết: 1 tiếng kiểm tra lại 1 lần
 const EXHAUSTED_NO_DATE_RECHECK = 6 * 60 * 60 * 1000; // hết hạn mức mà không đọc được ngày đặt lại
 const LIMIT_FALLBACK = 24 * 60 * 60 * 1000; // bị giới hạn mà không biết ngày đặt lại: khoá 24 tiếng
 const AUTO_RECHECK_EVERY = 20 * 60 * 1000;
+const PROXY_RECHECK = 10 * 60 * 1000; // proxy lỗi: 10 phút sau tự thử lại
+const NETWORK_RECHECK = 60 * 1000; // sai quốc gia (VPN chưa bật / rớt): 1 phút sau thử lại
 
 const MONTHS_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
@@ -100,6 +103,14 @@ class MuseAccountPool extends EventEmitter {
     if (lease) return { ok: false, busy: true, reason: `Đang tạo video cho ${lease.feature === 'sale' ? 'Video Sale' : 'Video Review'}` };
     if (this.checking.has(acc.id)) return { ok: false, busy: true, reason: 'Đang kiểm tra' };
     if (acc.status === 'invalid') return { ok: false, reason: 'Cookie lỗi — cần đăng nhập lại' };
+    if (acc.status === 'proxy') {
+      if (now - (acc.lastCheckAt || 0) >= PROXY_RECHECK) return { ok: false, recheck: true, reason: 'Proxy lỗi, tới lúc thử lại' };
+      return { ok: false, reason: `Proxy lỗi: ${acc.lastError || ''}`.trim() };
+    }
+    if (acc.status === 'network') {
+      if (now - (acc.lastCheckAt || 0) >= NETWORK_RECHECK) return { ok: false, recheck: true, reason: 'Sai mạng / quốc gia, tới lúc thử lại' };
+      return { ok: false, reason: acc.lastError || 'Mạng của Muse không đúng quốc gia' };
+    }
     if (acc.block) {
       if (acc.block.reason === 'region') return { ok: false, reason: 'Muse không hỗ trợ quốc gia/khu vực của tài khoản này' };
       const until = acc.block.until || acc.block.at + LIMIT_FALLBACK;
@@ -124,6 +135,7 @@ class MuseAccountPool extends EventEmitter {
     return {
       id: a.id, name: a.name, group: a.group || '', enabled: a.enabled, status: a.status,
       usable: u.ok, reason: u.reason, lastError: a.lastError || null, usageError: a.usageError || null, lastCheckAt: a.lastCheckAt || null,
+      proxy: proxyLib.mask(a.proxy || ''), proxyText: proxyLib.describe(a, this.getSettings()), egress: a.egress || null,
       usage: a.usage || null, resetAtText: a.usage && a.usage.resetAt ? fmtDate(a.usage.resetAt) : '',
       block: a.block ? { ...a.block, untilText: a.block.until ? fmtDate(a.block.until) : '' } : null,
       done: a.done || 0, week: a.week || null, lastOkAt: a.lastOkAt || null, lastUsedAt: a.lastUsedAt || null,
@@ -158,11 +170,12 @@ class MuseAccountPool extends EventEmitter {
   // --------------------------------------------------------------------------------------------------------------
   // Thêm / sửa / xoá
   // --------------------------------------------------------------------------------------------------------------
-  add({ name, cookie, group }) {
+  add({ name, cookie, group, proxy }) {
     if (!parseCookies(cookie).length) throw new Error('Không đọc được cookie nào');
+    const p = this.normProxy(proxy);
     const acc = {
       id: crypto.randomUUID(), name: (name || '').trim() || `Muse ${this.accounts.length + 1}`, group: (group || '').trim(),
-      cookie, enabled: true, status: 'new', done: 0, createdAt: Date.now(), history: []
+      cookie, proxy: p, enabled: true, status: 'new', done: 0, createdAt: Date.now(), history: []
     };
     this.accounts.push(acc);
     this.save();
@@ -170,9 +183,40 @@ class MuseAccountPool extends EventEmitter {
     return acc;
   }
 
-  async update(id, { name, cookie, enabled, group }) {
+  /** Kiểm tra chuỗi proxy người dùng nhập → chuỗi lưu ('' = dùng proxy chung, 'direct' = không proxy). */
+  normProxy(proxy) {
+    const s = String(proxy || '').trim();
+    if (!s) return '';
+    if (/^(direct|none|off|không|khong)$/i.test(s)) return proxyLib.DIRECT;
+    proxyLib.parseProxy(s); // sai định dạng → lỗi
+    return s;
+  }
+
+  /** Proxy Playwright của tài khoản (riêng → chung → không). Sai định dạng → MuseError('proxy'). */
+  proxyFor(acc) {
+    try {
+      return proxyLib.parseProxy(proxyLib.effectiveProxy(acc, this.getSettings()));
+    } catch (e) {
+      throw new MuseError('proxy', e.message);
+    }
+  }
+
+  async update(id, { name, cookie, enabled, group, proxy }) {
     const acc = this.get(id);
     if (!acc) throw new Error('Không tìm thấy tài khoản');
+    // Ô proxy trên giao diện hiện bản đã ẩn mật khẩu: gửi lại y nguyên = không đổi
+    if (proxy !== undefined && String(proxy).trim() !== proxyLib.mask(acc.proxy || '')) {
+      if (this.leases.has(id)) throw new Error('Tài khoản đang tạo video, thử lại sau');
+      acc.proxy = this.normProxy(proxy);
+      // Đổi vùng mạng: khoá "không hỗ trợ quốc gia" cũ không còn đúng, kiểm tra lại từ đầu
+      if (acc.block && acc.block.reason === 'region') delete acc.block;
+      acc.status = 'new';
+      acc.lastError = null;
+      delete acc.egress;
+      await this.dropSession(acc);
+      this.logger.log(`🌐 Tài khoản Muse "${acc.name}": ${proxyLib.describe(acc, this.getSettings())}. Kiểm tra lại...`);
+      this.check(acc).catch(() => {});
+    }
     if (name !== undefined && String(name).trim()) acc.name = String(name).trim();
     if (group !== undefined) acc.group = String(group).trim();
     if (enabled !== undefined) acc.enabled = !!enabled;
@@ -233,14 +277,17 @@ class MuseAccountPool extends EventEmitter {
     return added;
   }
 
-  async login({ id, name, group }) {
+  async login({ id, name, group, proxy }) {
     if (this.loginBusy) throw new Error('Đang có 1 cửa sổ đăng nhập mở rồi');
     const acc = id ? this.get(id) : null;
     if (id && !acc) throw new Error('Không tìm thấy tài khoản');
     if (acc && this.leases.has(acc.id)) throw new Error('Tài khoản đang tạo video, thử lại sau');
     this.loginBusy = true;
     try {
-      const cookie = await loginInteractive();
+      // Đăng nhập qua đúng proxy tài khoản sẽ dùng
+      const proxyStr = acc ? undefined : this.normProxy(proxy);
+      const pw = acc ? this.proxyFor(acc) : proxyLib.parseProxy(proxyLib.effectiveProxy({ proxy: proxyStr }, this.getSettings()));
+      const cookie = await loginInteractive({ proxy: pw });
       if (acc) {
         if (name && name.trim()) acc.name = name.trim();
         if (group !== undefined) acc.group = String(group).trim();
@@ -251,7 +298,7 @@ class MuseAccountPool extends EventEmitter {
         this.check(acc).catch(() => {});
         return acc;
       }
-      return this.add({ name, cookie, group });
+      return this.add({ name, cookie, group, proxy: proxyStr });
     } finally {
       this.loginBusy = false;
     }
@@ -263,7 +310,7 @@ class MuseAccountPool extends EventEmitter {
     if (!acc) throw new Error('Không tìm thấy tài khoản');
     if (this.browserOpen.has(id)) throw new Error('Cửa sổ của tài khoản này đang mở rồi');
     this.browserOpen.add(id);
-    openAccountBrowser(acc.cookie)
+    openAccountBrowser(acc.cookie, { proxy: this.proxyFor(acc) })
       .then(cookie => { if (cookie && this.accounts.includes(acc)) { acc.cookie = cookie; this.save(); } })
       .catch(e => this.logger.warn(`Mở trình duyệt tài khoản "${acc.name}" lỗi: ${e.message}`))
       .finally(() => this.browserOpen.delete(id));
@@ -274,10 +321,13 @@ class MuseAccountPool extends EventEmitter {
   // --------------------------------------------------------------------------------------------------------------
   session(acc) {
     const headless = this.getSettings().headless !== false;
+    const proxy = this.proxyFor(acc);
+    const proxyKey = JSON.stringify(proxy);
     let s = this.sessions.get(acc.id);
-    if (!s || s.opts.headless !== headless) {
+    // Đổi chế độ ẩn/hiện hoặc đổi proxy (riêng hay chung) → mở phiên mới
+    if (!s || s.opts.headless !== headless || s.opts.proxyKey !== proxyKey) {
       if (s) s.close();
-      s = new MuseSession(acc, { headless });
+      s = new MuseSession(acc, { headless, proxy, proxyKey });
       this.sessions.set(acc.id, s);
     }
     s.account = acc; // cookie mới nhất
@@ -314,7 +364,15 @@ class MuseAccountPool extends EventEmitter {
     this.emit('changed');
     try {
       const s = this.session(acc);
-      await s.open(); // lỗi cookie ném ra ở đây
+      await s.open(); // lỗi cookie / proxy ném ra ở đây
+      // IP + quốc gia Muse nhìn thấy (qua proxy nếu có)
+      const eg = await s.egress();
+      if (eg) {
+        acc.egress = eg;
+        say(`🌐 Tài khoản Muse "${acc.name}" ra Internet từ ${eg.country || '?'} (${eg.ip}) — ${proxyLib.describe(acc, this.getSettings())}.`);
+      }
+      const prob = proxyLib.countryProblem(eg, this.getSettings());
+      if (prob) throw new MuseError('network', prob);
       try {
         const usage = await s.readUsage();
         this.applyUsage(acc, usage);
@@ -345,7 +403,18 @@ class MuseAccountPool extends EventEmitter {
       if (acc.status === 'ok') say(`✓ Tài khoản Muse "${acc.name}" hoạt động${acc.usage && acc.usage.planUsed !== undefined && !acc.usageError ? ` (đã dùng ${acc.usage.planUsed}% hạn mức tuần)` : ''}.`);
       return acc.status === 'ok';
     } catch (e) {
-      if (e.museKind === 'cookie' || /cookie/i.test(e.message)) {
+      if (e.museKind === 'network') {
+        acc.status = 'network';
+        acc.lastError = e.message;
+        acc.lastCheckAt = Date.now();
+        say(`❌ Tài khoản Muse "${acc.name}": ${e.message}`);
+      } else if (e.museKind === 'proxy' || proxyLib.isProxyError(e)) {
+        acc.status = 'proxy';
+        acc.lastError = e.message;
+        acc.lastCheckAt = Date.now();
+        await this.dropSession(acc);
+        say(`❌ Tài khoản Muse "${acc.name}": ${e.message}`);
+      } else if (e.museKind === 'cookie' || /cookie/i.test(e.message)) {
         acc.status = 'invalid';
         acc.lastError = e.message;
         await this.dropSession(acc);
@@ -365,7 +434,7 @@ class MuseAccountPool extends EventEmitter {
 
   // Tài khoản vừa chuyển sang không dùng được (cookie hỏng, không hỗ trợ quốc gia, hết hạn mức) → báo 1 lần
   alertIfDown(acc) {
-    const down = { invalid: 'cần đăng nhập lại', region: 'Muse không hỗ trợ quốc gia/khu vực', exhausted: 'hết hạn mức tuần', limited: 'bị giới hạn' }[acc.status];
+    const down = { network: 'mạng sai quốc gia (VPN/proxy)', proxy: 'proxy không kết nối được', invalid: 'cần đăng nhập lại', region: 'Muse không hỗ trợ quốc gia/khu vực', exhausted: 'hết hạn mức tuần', limited: 'bị giới hạn' }[acc.status];
     if (!down) {
       if (acc.status === 'ok') delete acc.alertedStatus;
       return;
@@ -373,6 +442,33 @@ class MuseAccountPool extends EventEmitter {
     if (acc.alertedStatus === acc.status) return;
     acc.alertedStatus = acc.status;
     this.emit('alert', { title: `Tài khoản Muse "${acc.name}" không dùng được`, message: `${down}: ${acc.lastError || ''}`.trim() });
+  }
+
+  /**
+   * Ngay trước khi gửi video: Muse có đang ra Internet từ quốc gia cho phép không (VPN có thể vừa rớt).
+   * Không đặt quốc gia cho phép → bỏ qua. Sai → tài khoản chuyển 'network' (1 phút sau thử lại) và ném MuseError('network').
+   */
+  async verifyNetwork(acc, session, log = null) {
+    const settings = this.getSettings();
+    if (!proxyLib.allowedCountries(settings).length) return;
+    const eg = await session.egress();
+    if (eg) acc.egress = eg;
+    const prob = proxyLib.countryProblem(eg, settings);
+    if (!prob) {
+      if (log) log(`🌐 Muse ra Internet từ ${eg.country} (${eg.ip}) — ${proxyLib.describe(acc, settings)}`);
+      return;
+    }
+    acc.status = 'network';
+    acc.lastError = prob;
+    acc.lastCheckAt = Date.now();
+    this.alertIfDown(acc);
+    this.save();
+    this.emit('changed');
+    throw new MuseError('network', prob);
+  }
+
+  networkMode() {
+    return proxyLib.networkMode(this.getSettings());
   }
 
   async checkAll() {
@@ -454,6 +550,13 @@ class MuseAccountPool extends EventEmitter {
     acc.lastError = err.message;
     if (kind === 'cookie') {
       acc.status = 'invalid';
+      await this.dropSession(acc);
+    } else if (kind === 'network') {
+      acc.status = 'network';
+      acc.lastCheckAt = Date.now();
+    } else if (kind === 'proxy') {
+      acc.status = 'proxy';
+      acc.lastCheckAt = Date.now();
       await this.dropSession(acc);
     } else if (kind === 'region') {
       acc.block = { reason: 'region', at: Date.now(), msg: err.message };

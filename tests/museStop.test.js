@@ -41,6 +41,8 @@ function fakePool(behaviour) {
         release: () => leased.delete(acc.id)
       };
     },
+    async verifyNetwork() {},
+    networkMode: () => 'proxy',
     async recordFailure(acc, e) { failures.push({ acc: acc.name, kind: e.museKind }); },
     recordSuccess() {},
     async dropSession() {}

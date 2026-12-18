@@ -6,6 +6,7 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const { classifyReply, MuseError } = require('./museErrors');
+const { isProxyError } = require('./proxy');
 
 const MUSE_URL = 'https://muse.ai/';
 const INPUT_SEL = 'textarea[placeholder]';
@@ -109,7 +110,28 @@ function parseUsage(text) {
   return u;
 }
 
-// Mỗi tài khoản giữ 1 context + 1 tab muse.ai.
+// Lỗi mở trang do proxy → MuseError('proxy'), lỗi khác giữ nguyên
+// Bỏ phần Muse hiện lại prompt của mình khỏi chữ sau tin nhắn, chỉ giữ chữ Muse viết.
+// Prompt dài (hơn 4000 ký tự lấy về) nên chữ lấy được có thể chỉ chứa ĐOẠN CUỐI prompt: cắt tới hết đuôi prompt.
+function stripEcho(text, prompt) {
+  let r = String(text || '');
+  const p = String(prompt || '');
+  if (!p) return r;
+  r = r.split(p).join(' ');
+  for (const n of [120, 60, 30]) {
+    if (p.length < n) continue;
+    const i = r.lastIndexOf(p.slice(-n));
+    if (i >= 0) return r.slice(i + n);
+  }
+  return r;
+}
+
+function proxyFailure(err, proxy) {
+  if (!proxy || !isProxyError(err)) return err;
+  return new MuseError('proxy', `Proxy ${proxy.server} không kết nối được (${String(err.message).split('\n')[0].slice(0, 160)})`);
+}
+
+// Mỗi tài khoản giữ 1 context + 1 tab muse.ai. opts.proxy: { server, username?, password? } (Playwright) hoặc null.
 class MuseSession {
   constructor(account, opts) {
     this.account = account;
@@ -126,10 +148,16 @@ class MuseSession {
       locale: 'vi-VN',
       userAgent:
         USER_AGENT,
+      ...(this.opts.proxy ? { proxy: this.opts.proxy } : {}),
     });
     await this.context.addCookies(parseCookies(this.account.cookie));
     this.page = await this.context.newPage();
-    await this.page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    try {
+      await this.page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    } catch (e) {
+      await this.close();
+      throw proxyFailure(e, this.opts.proxy);
+    }
     try {
       await this.page.waitForSelector(INPUT_SEL, { state: 'visible', timeout: 45000 });
     } catch {
@@ -276,6 +304,19 @@ class MuseSession {
     await this.open();
   }
 
+  /** IP và quốc gia mà Muse nhìn thấy (đi qua proxy của tài khoản): { ip, country } hoặc null. */
+  async egress() {
+    if (!this.context) return null;
+    try {
+      const r = await this.context.request.get('https://www.cloudflare.com/cdn-cgi/trace', { timeout: 15000 });
+      const t = await r.text();
+      const get = k => ((t.match(new RegExp(`^${k}=(.*)$`, 'm')) || [])[1] || '').trim();
+      return get('ip') ? { ip: get('ip'), country: get('loc'), checkedAt: Date.now() } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async close() {
     if (this.context) await this.context.close().catch(() => {});
     this.context = null;
@@ -420,7 +461,7 @@ class MuseSession {
     const norm = (s) => s.replace(/\s+/g, ' ').trim();
     const clean = (raw) => {
       // Bỏ mọi chỗ lặp lại prompt của mình (Muse có thể hiện lại prompt sau tin nhắn), chỉ giữ chữ Muse trả lời.
-      let r = norm(raw).split(norm(prompt)).join(' ');
+      let r = stripEcho(norm(raw), norm(prompt));
       // Muse hay chép lại lời thoại (có thể chứa "số lượng có giới hạn"...): không được coi là lời từ chối
       for (const t of ignoreTexts) if (t && norm(t).length >= 8) r = r.split(norm(t)).join(' ');
       return norm(r).replace(/^[\s👍]+/u, '').replace(/\s*(Nhắn tin|Message)$/i, '').trim();
@@ -514,7 +555,8 @@ async function shutdown() {
 
 // Mở cửa sổ Chromium thật để người dùng tự đăng nhập muse.ai; đăng nhập xong thì trả về cookie (JSON).
 // Mật khẩu gõ thẳng vào trang muse.ai, tool không đọc. Đóng cửa sổ = huỷ.
-async function loginInteractive({ timeoutMs = 10 * 60000 } = {}) {
+// proxy: đăng nhập qua đúng proxy tài khoản sẽ dùng (Muse thấy cùng quốc gia khi đăng nhập và khi tạo video).
+async function loginInteractive({ timeoutMs = 10 * 60000, proxy = null } = {}) {
   const b = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
   try {
     const ctx = await b.newContext({
@@ -522,9 +564,10 @@ async function loginInteractive({ timeoutMs = 10 * 60000 } = {}) {
       locale: 'vi-VN',
       userAgent:
         USER_AGENT,
+      ...(proxy ? { proxy } : {}),
     });
     const page = await ctx.newPage();
-    await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(e => { throw proxyFailure(e, proxy); });
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       if (!b.isConnected() || ctx.pages().length === 0) throw new Error('Đã đóng cửa sổ đăng nhập');
@@ -546,11 +589,11 @@ async function loginInteractive({ timeoutMs = 10 * 60000 } = {}) {
 
 // Mở cửa sổ Chromium thật đã nạp sẵn cookie của tài khoản để người dùng tự dùng muse.ai.
 // Trả về cookie mới nhất (JSON) khi người dùng đóng cửa sổ, hoặc null nếu không lấy được.
-async function openAccountBrowser(cookieRaw) {
+async function openAccountBrowser(cookieRaw, { proxy = null } = {}) {
   const b = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
   let last = null;
   try {
-    const ctx = await b.newContext({ viewport: null, locale: 'vi-VN', userAgent: USER_AGENT });
+    const ctx = await b.newContext({ viewport: null, locale: 'vi-VN', userAgent: USER_AGENT, ...(proxy ? { proxy } : {}) });
     await ctx.addCookies(parseCookies(cookieRaw));
     const page = await ctx.newPage();
     await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
@@ -569,4 +612,4 @@ async function openAccountBrowser(cookieRaw) {
   return last && JSON.stringify(last.map((c) => ({ ...c, expirationDate: c.expires > 0 ? c.expires : undefined })));
 }
 
-module.exports = { MuseSession, parseCookies, parseUsage, shutdown, loginInteractive, openAccountBrowser };
+module.exports = { stripEcho, MuseSession, parseCookies, parseUsage, shutdown, loginInteractive, openAccountBrowser };

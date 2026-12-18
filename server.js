@@ -148,12 +148,18 @@ const featureOf = req => {
   return f;
 };
 
+// Trình duyệt Playwright mà Muse dùng (để thêm vào Split tunneling của VPN)
+function museBrowserPath() {
+  try { return require('playwright').chromium.executablePath(); } catch (e) { return ''; }
+}
+
 app.get('/api/state', wrap(() => ({
   port: PORT,
   settings,
   extension: { connected: bridge.isConnected(), version: bridge.version },
   features: { sale: featureState('sale'), review: featureState('review') },
   accounts: accountsState(),
+  museBrowser: museBrowserPath(),
   systemLogs: logger.recent.system || [],
   museLogs: logger.recent.muse || []
 })));
@@ -162,6 +168,13 @@ app.get('/api/settings', wrap(() => settings));
 app.post('/api/settings', wrap(req => {
   const patch = req.body || {};
   if (patch.port !== undefined && Number(patch.port) !== PORT) sysLog.warn('Đổi cổng cần khởi động lại server.');
+  if (patch.muse_proxy !== undefined) require('./muse/proxy').parseProxy(patch.muse_proxy); // sai định dạng → báo lỗi, không lưu
+  if (patch.muse_network !== undefined && !['proxy', 'vpn'].includes(patch.muse_network)) throw new Error('Mạng cho Muse chỉ là "proxy" hoặc "vpn"');
+  if (patch.muse_countries !== undefined) {
+    const bad = String(patch.muse_countries).split(/[\s,;]+/).filter(s => s && !/^[a-z]{2}$/i.test(s));
+    if (bad.length) throw new Error(`Quốc gia cho phép phải là mã 2 chữ cái (vd US, JP): sai "${bad.join(', ')}"`);
+    patch.muse_countries = String(patch.muse_countries).toUpperCase();
+  }
   // Lựa chọn công cụ tạo video sửa qua đây cũng phải hợp lệ (và không đổi khi đang chạy)
   for (const [name, f] of Object.entries(features)) {
     const want = patch[name] && patch[name].video_provider;
@@ -169,6 +182,7 @@ app.post('/api/settings', wrap(req => {
   }
   saveSettings(patch);
   broadcastFeatureStatus();
+  if (patch.muse_proxy !== undefined || patch.muse_network !== undefined) pool.emit('changed'); // thẻ tài khoản hiện lại mạng đang dùng
   return settings;
 }));
 

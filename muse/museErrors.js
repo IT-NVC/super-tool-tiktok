@@ -48,6 +48,8 @@ const KIND_LABEL = {
   refused: 'Muse từ chối tạo video',
   timeout: 'Hết thời gian chờ Muse tạo video',
   no_account: 'Không còn tài khoản Muse nào dùng được',
+  proxy: 'Proxy của tài khoản Muse không kết nối được',
+  network: 'Mạng của Muse không ở quốc gia cho phép (VPN chưa bật / proxy sai nước)',
   bad_video: 'Video Muse trả về không dùng được',
   other: 'Lỗi khi tạo video Muse'
 };

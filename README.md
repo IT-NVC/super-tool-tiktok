@@ -58,6 +58,34 @@ Tab **Tài khoản Muse**:
   Tài khoản bị "không hỗ trợ quốc gia" khoá tới khi bạn bấm **Bỏ khoá**. Cookie hết hạn → **Đăng nhập lại**.
 - Video Sale và Video Review chạy cùng lúc luôn dùng 2 tài khoản khác nhau.
 
+### Mạng cho Muse: VPN ngoài hoặc proxy có sẵn
+
+Cài đặt → **Mạng cho Muse**:
+- **VPN ngoài** (ExpressVPN, NordVPN… bật trên Windows): tool bỏ qua mọi proxy, Muse đi qua mạng của máy, mọi tài khoản dùng chung IP của VPN.
+  Muốn chỉ Muse đi VPN còn ChatGPT/Flow giữ mạng thường: ExpressVPN → Cài đặt → **Split tunneling** → "Chỉ cho phép ứng dụng
+  đã chọn dùng VPN" → thêm trình duyệt Muse của tool (đường dẫn hiện ngay dưới ô cài đặt, dạng
+  `%LOCALAPPDATA%\ms-playwright\chromium-XXXX\chrome-win64\chrome.exe`).
+- **Proxy có sẵn**: mỗi tài khoản một proxy riêng hoặc dùng proxy chung (xem bên dưới).
+- **Quốc gia cho phép** (`muse_countries`, vd `US` hoặc `US, JP`): trước mỗi video tool xem Muse ra Internet từ nước nào.
+  Sai nước / không có mạng (VPN chưa bật, VPN rớt, proxy sai nước) → **không gửi video cho Muse** (tránh bị Muse khoá vì
+  "không hỗ trợ quốc gia"), tài khoản chuyển trạng thái *mạng sai quốc gia*, 1 phút sau tự thử lại. Ở chế độ VPN ngoài,
+  lỗi này dừng tính năng và báo lỗi (đổi tài khoản không giúp gì vì mọi tài khoản cùng mạng); ở chế độ proxy, tool đổi sang tài khoản khác.
+
+### Proxy cho từng tài khoản (đổi vùng thay cho VPN)
+
+Muse không hỗ trợ một số quốc gia. Không cần bật VPN cho từng Chrome: mỗi tài khoản Muse chạy trong một phiên trình duyệt
+riêng của tool, và **mỗi phiên đi Internet qua proxy riêng** — ChatGPT, Google Flow và cả máy tính không bị ảnh hưởng.
+
+- **Proxy chung**: tab Cài đặt → `Proxy Muse mặc định` (`muse_proxy`) — dùng cho mọi tài khoản không đặt proxy riêng.
+- **Proxy riêng**: nút **Proxy** trên thẻ tài khoản (để trống = dùng proxy chung, gõ `direct` = không proxy).
+  Có thể nhập proxy ngay khi **Đăng nhập tài khoản mới** / **Thêm bằng cookie** — bước đăng nhập cũng đi qua proxy đó.
+- Định dạng: `http://user:pass@host:port`, `https://…`, `socks5://host:port` (SOCKS không hỗ trợ user/pass), `host:port`, `host:port:user:pass`.
+- Mỗi lần kiểm tra, thẻ tài khoản hiện **🌐 Muse thấy: quốc gia + IP** để biết proxy đổi vùng đúng chưa. Mật khẩu proxy luôn được che.
+- Proxy hỏng → tài khoản chuyển trạng thái *proxy*, tool dùng tài khoản khác, 10 phút sau tự kiểm tra lại.
+- Đổi proxy của tài khoản đang bị khoá "không hỗ trợ quốc gia" sẽ tự bỏ khoá và kiểm tra lại.
+- Nên dùng proxy residential/ISP cố định (sticky) ở quốc gia Muse hỗ trợ (vd. Mỹ), mỗi tài khoản một IP riêng.
+  Dịch vụ VPN có cổng HTTP/SOCKS5 cũng dùng được. Bật VPN cho cả máy thì mọi thứ (cả ChatGPT, Flow) đều đổi vùng.
+
 ## Lỗi khi tạo video → dừng
 
 Bất kỳ lỗi nào ở bước video (Muse: hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, Muse từ chối, quá thời gian, video hỏng,

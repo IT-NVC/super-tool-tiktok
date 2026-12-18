@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { MuseError, KIND_LABEL } = require('./museErrors');
+const { isProxyError } = require('./proxy');
 const { StopError } = require('../core/featureRunner');
 
 /**
@@ -33,13 +34,17 @@ async function runMuseScenes(o) {
     lease = await pool.acquire(runner.feature, label, log);
     try {
       await lease.session.reload(); // khung chat mới cho sản phẩm này
+      await pool.verifyNetwork(lease.account, lease.session, log); // VPN / proxy đúng quốc gia
       break;
     } catch (e) {
       lease.release();
       if (!alive()) throw new StopError();
-      if (e.museKind !== 'cookie') throw e;
+      // VPN ngoài: mọi tài khoản dùng chung mạng của máy → đổi tài khoản không giúp gì, dừng và báo lỗi
+      const vpnDown = e.museKind === 'network' && pool.networkMode() === 'vpn';
+      if (vpnDown) e.message = `${KIND_LABEL.network} (tài khoản "${lease.account.name}"): ${e.message}`;
+      if (vpnDown || !['cookie', 'proxy', 'network'].includes(e.museKind)) throw e;
       await pool.recordFailure(lease.account, e, { feature: runner.feature, product: label });
-      log(`↷ Tài khoản Muse "${lease.account.name}" không vào được (cookie hỏng), đổi tài khoản khác.`);
+      log(`↷ Tài khoản Muse "${lease.account.name}" không dùng được (${{ proxy: 'proxy lỗi', network: e.message, cookie: 'cookie hỏng' }[e.museKind]}), đổi tài khoản khác.`);
     }
   }
   const acc = lease.account;
@@ -83,7 +88,7 @@ async function runMuseScenes(o) {
     }
   } catch (err) {
     if (err.stopped || err.museKind === 'stopped' || !alive()) throw new StopError();
-    const e = err.museKind ? err : new MuseError('other', err.message);
+    const e = err.museKind ? err : new MuseError(isProxyError(err) ? 'proxy' : 'other', err.message);
     await pool.recordFailure(acc, e, { feature: runner.feature, product: label, scene: current && current.name });
     e.accountName = acc.name;
     e.message = `${KIND_LABEL[e.museKind] || KIND_LABEL.other} (tài khoản "${acc.name}"${current ? `, ${current.name}` : ''}): ${e.message}`;

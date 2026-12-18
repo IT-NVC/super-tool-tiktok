@@ -106,3 +106,6 @@ pre.box { background: #0b1224; border: 1px solid var(--line); border-radius: 8px
 .video-opts label { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .video-opts select { font-weight: 400; }
 .video-opts input.num { width: 70px; }
+.acc-net { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.net-note { font-size: 12px; margin: -4px 0 10px; line-height: 1.5; }
+.net-note code { user-select: all; word-break: break-all; }
