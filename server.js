@@ -14,6 +14,7 @@ const Logger = require('./core/logger');
 const ExtensionBridge = require('./core/extensionBridge');
 const { systemNotify, revealPath, openBrowser } = require('./core/notify');
 const { MuseAccountPool } = require('./muse/accountPool');
+const { normalizeContexts, listContexts, ROTATE } = require('./core/sceneContext');
 const museLib = require('./muse/muse');
 const { SaleFeature, RERUN_OPTIONS: SALE_RERUN, readClipSources } = require('./features/sale/saleFeature');
 const { ReviewFeature, RERUN_OPTIONS: REVIEW_RERUN } = require('./features/review/reviewFeature');
@@ -75,14 +76,21 @@ const features = {
 };
 const RERUN = { sale: SALE_RERUN, review: REVIEW_RERUN };
 
-const publicProduct = p => {
+// Sản phẩm gửi giao diện (kèm bối cảnh đang dùng: chọn riêng / mặc định / xoay vòng)
+const publicProduct = (p, f) => {
   const { contentText, ...rest } = p;
+  if (f) {
+    const ctx = f.contextFor(p);
+    rest.context = { choice: f.productContextChoice(p), name: ctx ? ctx.name : '', source: ctx ? ctx.source : '' };
+  }
   return rest;
 };
+const publicProducts = f => f.queue.map(p => publicProduct(p, f));
 // Trạng thái chạy + các bước + lựa chọn công cụ tạo video (giao diện vẽ ô chọn từ đây, không cứng trong app.js)
 function featureStatus(name) {
   const f = features[name];
-  return { ...f.status(), steps: f.steps(), video: f.videoState() };
+  const { list, default: def } = f.contextState();
+  return { ...f.status(), steps: f.steps(), video: f.videoState(), contexts: { list, default: def } };
 }
 function broadcastFeatureStatus() {
   for (const name of Object.keys(features)) broadcast('status', { feature: name, ...featureStatus(name) });
@@ -93,15 +101,15 @@ function featureState(name) {
     ...featureStatus(name),
     title: f.title,
     rerunOptions: RERUN[name],
-    products: f.queue.map(publicProduct),
+    products: publicProducts(f),
     logs: logger.recent[name] || []
   };
 }
 function accountsState() { return { list: pool.list(), summary: pool.summary() }; }
 
 for (const [name, f] of Object.entries(features)) {
-  f.on('product', p => broadcast('product', { feature: name, product: publicProduct(p) }));
-  f.on('queue', () => broadcast('queue', { feature: name, products: f.queue.map(publicProduct) }));
+  f.on('product', p => broadcast('product', { feature: name, product: publicProduct(p, f) }));
+  f.on('queue', () => broadcast('queue', { feature: name, products: publicProducts(f) }));
   f.on('status', () => broadcast('status', { feature: name, ...featureStatus(name) }));
   f.on('finished', ({ stoppedByError, reason }) => {
     if (stoppedByError) broadcast('alert', { feature: name, title: `${f.title} đã DỪNG`, message: reason });
@@ -160,6 +168,7 @@ app.get('/api/state', wrap(() => ({
   features: { sale: featureState('sale'), review: featureState('review') },
   accounts: accountsState(),
   museBrowser: museBrowserPath(),
+  defaults: { saleImagePrompt: features.sale.defaultImagePrompt() },
   systemLogs: logger.recent.system || [],
   museLogs: logger.recent.muse || []
 })));
@@ -169,6 +178,11 @@ app.post('/api/settings', wrap(req => {
   const patch = req.body || {};
   if (patch.port !== undefined && Number(patch.port) !== PORT) sysLog.warn('Đổi cổng cần khởi động lại server.');
   if (patch.muse_proxy !== undefined) require('./muse/proxy').parseProxy(patch.muse_proxy); // sai định dạng → báo lỗi, không lưu
+  if (patch.scene_contexts !== undefined) patch.scene_contexts = normalizeContexts(patch.scene_contexts);
+  for (const name of Object.keys(features)) {
+    const d = patch[name] && patch[name].default_context;
+    if (d && d !== ROTATE && !(patch.scene_contexts || listContexts(settings)).some(c => c.id === d)) throw new Error('Bối cảnh mặc định không tồn tại');
+  }
   if (patch.muse_network !== undefined && !['proxy', 'vpn'].includes(patch.muse_network)) throw new Error('Mạng cho Muse chỉ là "proxy" hoặc "vpn"');
   if (patch.muse_countries !== undefined) {
     const bad = String(patch.muse_countries).split(/[\s,;]+/).filter(s => s && !/^[a-z]{2}$/i.test(s));
@@ -183,7 +197,26 @@ app.post('/api/settings', wrap(req => {
   saveSettings(patch);
   broadcastFeatureStatus();
   if (patch.muse_proxy !== undefined || patch.muse_network !== undefined) pool.emit('changed'); // thẻ tài khoản hiện lại mạng đang dùng
+  for (const f of Object.values(features)) f.emit('queue'); // bối cảnh hiện trên thẻ sản phẩm có thể đã đổi
   return settings;
+}));
+
+// Chọn bối cảnh cho 1 hoặc nhiều sản phẩm: { productIds: [...] (hoặc productId), context: '' (theo mặc định) | 'none' | id }
+app.post('/api/:feature/context', wrap(req => {
+  const name = req.params.feature;
+  const f = featureOf(req);
+  const body = req.body || {};
+  const { products, patch } = f.productContextPatch(body.productIds || body.productId, body.context);
+  saveSettings({ [name]: patch });
+  if (products.length > 1) f.emit('queue'); else f.emit('product', products[0]);
+  const ctx = f.contextFor(products[0]);
+  const imageStep = name === 'sale' ? 'IMAGE' : 'IMAGES';
+  return {
+    count: products.length,
+    context: ctx && body.context ? ctx.name : '',
+    // Sản phẩm đã có ảnh: cần "Chạy lại từ…" bước ảnh để áp dụng bối cảnh mới
+    withImage: products.filter(p => f.isStepDone(p, imageStep)).map(p => p.name)
+  };
 }));
 
 // Chọn công cụ tạo video (và model) của 1 tính năng: { id, model }
@@ -198,7 +231,7 @@ app.post('/api/:feature/video', wrap(req => {
 app.post('/api/:feature/scan', wrap(req => {
   const f = featureOf(req);
   const out = f.scan();
-  return { ...out, products: f.queue.map(publicProduct) };
+  return { ...out, products: publicProducts(f) };
 }));
 app.post('/api/:feature/start', wrap(req => { featureOf(req).startBatch(); }));
 app.post('/api/:feature/pause', wrap(req => { featureOf(req).pause(); }));

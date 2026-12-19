@@ -271,7 +271,7 @@ class ReviewFeature extends StepFeature {
   }
 
   // Cảnh thoại + B-roll với prompt đầy đủ (lấy từ processProductWithExtension của tool-ai-review)
-  buildScenes(dir) {
+  buildScenes(dir, product = null) {
     const plans = this.scenePlansFixed(dir);
     const timing = P.sceneTiming(this.sceneSeconds());
     const dialogueRule = P.fullDialogueInstruction(timing);
@@ -279,6 +279,13 @@ class ReviewFeature extends StepFeature {
     const productText = productLock ? `PRODUCT (as in the product photo): ${P.stripUiMentions(productLock)} ` : '';
     const productTextFor = prompt => (productLock && (String(prompt).includes(productLock) || String(prompt).includes(P.stripUiMentions(productLock))) ? '' : productText);
     const inScene = this.brollInScene();
+    // Prompt ảnh tự thêm trong Cài đặt (áp dụng cho mọi ảnh: cảnh thoại + B-roll)
+    const pre = String(this.config.image_prompt_prefix || '').trim();
+    const suf = String(this.config.image_prompt_suffix || '').trim();
+    const withCustom = p => [pre, p, suf].filter(Boolean).join(' ');
+    // Bối cảnh của sản phẩm: cho ảnh cảnh thoại (B-roll là cảnh quảng cáo sản phẩm, giữ nguyên)
+    const ctxText = this.contextInstructionFor(product);
+    const withContext = p => [p, ctxText].filter(Boolean).join(' ');
     const talking = plans.slice(0, SCENE_COUNT).map((plan, i) => {
       const imagePrompt = P.stripUiMentions(plan.image_prompt);
       const videoPrompt = P.stripUiMentions(plan.video_prompt);
@@ -287,7 +294,7 @@ class ReviewFeature extends StepFeature {
         index: i + 1,
         dialogue: plan.dialogue || '',
         ...(brollWindow ? { brollWindow } : {}),
-        imagePrompt: `${imagePrompt} ${productTextFor(imagePrompt)}${P.PRODUCT_IMAGE_INSTRUCTION} ${P.SAFE_PERSON_INSTRUCTION} ${P.FRAMING_INSTRUCTION} ${P.EYE_CONTACT_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}`,
+        imagePrompt: withCustom(withContext(`${imagePrompt} ${productTextFor(imagePrompt)}${P.PRODUCT_IMAGE_INSTRUCTION} ${P.SAFE_PERSON_INSTRUCTION} ${P.FRAMING_INSTRUCTION} ${P.EYE_CONTACT_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}`)),
         videoPrompt: `${videoPrompt} ${productTextFor(videoPrompt)}${P.PRODUCT_VIDEO_INSTRUCTION} ${P.SAFE_PERSON_INSTRUCTION} ${P.FRAMING_INSTRUCTION} ${P.EYE_CONTACT_INSTRUCTION} ${P.DELIVERY_INSTRUCTION} ${dialogueRule} ${P.NO_LAUGH_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}` +
           (brollWindow ? ` ${P.inSceneBrollInstruction(brollWindow, timing.seconds)}` : '')
       };
@@ -300,7 +307,7 @@ class ReviewFeature extends StepFeature {
         if (!plan) return null;
         return {
           index: slot.index, kind: 'broll', dialogue: '',
-          imagePrompt: `${P.stripUiMentions(plan.image_prompt)} ${productTextFor(plan.image_prompt)}${P.PRODUCT_IMAGE_INSTRUCTION} ${P.BROLL_IMAGE_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}`,
+          imagePrompt: withCustom(`${P.stripUiMentions(plan.image_prompt)} ${productTextFor(plan.image_prompt)}${P.PRODUCT_IMAGE_INSTRUCTION} ${P.BROLL_IMAGE_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}`),
           videoPrompt: `${P.stripUiMentions(plan.video_prompt)} ${productTextFor(plan.video_prompt)}${P.BROLL_VIDEO_INSTRUCTION} ${P.NO_LOGO_INSTRUCTION}`
         };
       }).filter(Boolean);
@@ -316,7 +323,7 @@ class ReviewFeature extends StepFeature {
     const hookStyle = P.HOOK_STYLES[this.hookStyleIndex++ % P.HOOK_STYLES.length];
     const priceOpener = this.nextPriceOpener();
     const promptText = P.buildScriptPrompt({
-      product, config: this.config, masterAgent: this.masterAgent, hookStyle, priceOpener,
+      product, config: this.config, masterAgent: this.masterAgent, hookStyle, priceOpener, sceneContext: this.contextFor(product),
       brollInScene: this.brollInScene(), reviewerAttached: !!(product.reviewerPath && fs.existsSync(product.reviewerPath))
     });
     const jobId = `review_chatgpt_${product.id}_${Date.now()}`;
@@ -346,7 +353,9 @@ class ReviewFeature extends StepFeature {
   // ------------------------------------------------------------------------------------------------------------------
   async step2Images(product, runId, files) {
     const dir = this.productDir(product);
-    const { talking, brolls } = this.buildScenes(dir);
+    const { talking, brolls } = this.buildScenes(dir, product);
+    const ctx = this.contextFor(product);
+    if (ctx) this.log(`[B2] "${product.name}": bối cảnh "${ctx.name}"`, dir);
     const shared = this.sharedBaseImage();
     const jobs = [];
     if (shared) {
@@ -416,7 +425,7 @@ class ReviewFeature extends StepFeature {
   // Muse AI (đa tài khoản): video mỗi cảnh từ ảnh base + ảnh sản phẩm
   async step3MuseVideo(product, runId) {
     const dir = this.productDir(product);
-    const { talking, brolls } = this.buildScenes(dir);
+    const { talking, brolls } = this.buildScenes(dir, product);
     const base = this.sceneImage(dir, 1);
     if (!hasFile(base)) throw new Error('Thiếu ảnh base (assets/scene_01.png) để tạo video.');
     const ext = ['.png', '.webp'].includes(path.extname(product.imagePath).toLowerCase()) ? path.extname(product.imagePath).toLowerCase() : '.jpg';
@@ -457,7 +466,7 @@ class ReviewFeature extends StepFeature {
   // Google Flow (Veo, 8 giây/cảnh): mỗi cảnh làm video từ ảnh của nó trong cùng dự án Flow; mỗi video lưu ngay khi có
   async step3FlowVideo(product, runId) {
     const dir = this.productDir(product);
-    const { talking, brolls } = this.buildScenes(dir);
+    const { talking, brolls } = this.buildScenes(dir, product);
     const loadImage = i => {
       const f = this.sceneImage(dir, i);
       if (!hasFile(f)) return null;

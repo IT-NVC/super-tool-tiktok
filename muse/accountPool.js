@@ -162,9 +162,17 @@ class MuseAccountPool extends EventEmitter {
     return this.accounts.some(a => { const u = this.usable(a); return u.ok || u.recheck || (u.busy && a.enabled); });
   }
 
-  describeUnavailable() {
+  /** Tài khoản chưa thử nhưng đang bận làm cho tính năng khác (có thể chờ nó rảnh). */
+  busyAccounts(exclude = null) {
+    return this.accounts.filter(a => a.enabled && this.leases.has(a.id) && !(exclude && exclude.has(a.id)));
+  }
+
+  describeUnavailable(tried = null) {
     if (!this.accounts.length) return 'Chưa có tài khoản Muse nào. Vào tab "Tài khoản Muse" để thêm.';
-    return this.accounts.map(a => `• ${a.name}: ${this.usable(a).reason}`).join('\n');
+    // Tài khoản đã thử cho sản phẩm này mà lỗi: hiện lỗi vừa gặp
+    return this.accounts
+      .map(a => `• ${a.name}: ${tried && tried.has(a.id) ? `đã thử, lỗi: ${a.lastError || this.usable(a).reason}` : this.usable(a).reason}`)
+      .join('\n');
   }
 
   // --------------------------------------------------------------------------------------------------------------
@@ -495,10 +503,10 @@ class MuseAccountPool extends EventEmitter {
    * Lấy 1 tài khoản đang hoạt động cho tính năng. Kiểm tra lại tài khoản nếu số liệu cũ / vừa tới ngày đặt lại.
    * Không còn tài khoản nào → MuseError('no_account').
    */
-  async acquire(feature, label, log) {
+  async acquire(feature, label, log, exclude = null) {
     const say = log || (m => this.logger.log(m));
     const order = this.accounts
-      .filter(a => a.enabled)
+      .filter(a => a.enabled && !(exclude && exclude.has(a.id)))
       .sort((a, b) => ((a.usage && a.usage.planUsed) ?? 50) - ((b.usage && b.usage.planUsed) ?? 50) || (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
     for (const acc of order) {
       const u = this.usable(acc);
@@ -530,7 +538,7 @@ class MuseAccountPool extends EventEmitter {
       }
     }
     this.emit('changed');
-    throw new MuseError('no_account', `${KIND_LABEL.no_account}:\n${this.describeUnavailable()}`);
+    throw new MuseError('no_account', `${KIND_LABEL.no_account}:\n${this.describeUnavailable(exclude)}`);
   }
 
   recordSuccess(acc, info) {

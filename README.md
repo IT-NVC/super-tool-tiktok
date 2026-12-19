@@ -86,12 +86,35 @@ riêng của tool, và **mỗi phiên đi Internet qua proxy riêng** — ChatGP
 - Nên dùng proxy residential/ISP cố định (sticky) ở quốc gia Muse hỗ trợ (vd. Mỹ), mỗi tài khoản một IP riêng.
   Dịch vụ VPN có cổng HTTP/SOCKS5 cũng dùng được. Bật VPN cho cả máy thì mọi thứ (cả ChatGPT, Flow) đều đổi vùng.
 
-## Lỗi khi tạo video → dừng
+## Prompt ảnh và bối cảnh
 
-Bất kỳ lỗi nào ở bước video (Muse: hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, Muse từ chối, quá thời gian, video hỏng,
-hết tài khoản dùng được…; Google Flow: vi phạm chính sách, quá tải, không lấy được video…) → **không thử lại**, dừng tính năng đó,
-hiện cảnh báo trên Dashboard + thông báo Windows. Clip làm xong trước lỗi vẫn được giữ, chạy lại chỉ làm clip còn thiếu.
-Tính năng còn lại vẫn chạy bình thường. Các bước ChatGPT/Flow vẫn được thử lại theo `Số lần thử lại mỗi bước`.
+**Prompt ảnh tự chỉnh** (Cài đặt):
+- Video Sale: sửa thẳng **Prompt tạo ảnh nhân vật** (mặc định lấy từ `config/image_prompt.txt`; xoá trống rồi Lưu = về mặc định),
+  thêm **Thêm vào đầu / cuối prompt ảnh**.
+- Video Review: **Thêm vào đầu / cuối prompt ảnh** ghép vào prompt ảnh ChatGPT viết cho từng cảnh (cả B-roll).
+
+**Bối cảnh** (Cài đặt → Bối cảnh): tạo nhiều bối cảnh (tên + mô tả), vd Showroom, Nhà bếp, Ngoài trời.
+- Mỗi tính năng có **Bối cảnh mặc định**: không dùng / 1 bối cảnh / **xoay vòng** các bối cảnh theo thứ tự sản phẩm.
+- Trên thẻ từng sản phẩm chọn **Bối cảnh** riêng (Mặc định / Không dùng / bối cảnh cụ thể); lựa chọn được lưu theo sản phẩm.
+- **Gán hàng loạt**: tích ô ở góc thẻ sản phẩm (Shift + bấm = chọn cả đoạn, hoặc **Chọn tất cả**) → chọn bối cảnh trên thanh
+  phía trên danh sách → **Gán bối cảnh cho N sản phẩm đã chọn**.
+- Bối cảnh được ghép vào prompt ảnh như "BỐI CẢNH BẮT BUỘC", thay cho bối cảnh có sẵn trong prompt: Video Sale → ảnh nhân vật;
+  Video Review → ảnh cảnh thoại + kịch bản ChatGPT (B-roll giữ nguyên).
+- Chỉ áp dụng cho ảnh tạo mới: sản phẩm đã có ảnh → "Chạy lại từ…" bước ảnh để tạo lại theo bối cảnh mới.
+  Mã chung ở `core/sceneContext.js` (tính năng mới chỉ cần gọi `contextInstructionFor(product)`).
+
+## Lỗi khi tạo video
+
+**Muse AI — tự đổi tài khoản:** tài khoản đang dùng bị lỗi (hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, proxy lỗi,
+Muse từ chối, quá thời gian, video hỏng…) → ghi lỗi vào lịch sử tài khoản đó (khoá nếu hết lượt / sai quốc gia / cookie hỏng)
+rồi **chuyển sang tài khoản tiếp theo** làm tiếp các cảnh còn thiếu (cảnh đã xong được giữ). Mỗi tài khoản chỉ thử 1 lần cho
+mỗi sản phẩm. Tài khoản còn lại đang bận cho tính năng kia → chờ nó rảnh. Chỉ khi **đã thử hết tài khoản dùng được** mới dừng
+tính năng, kèm danh sách lỗi của từng tài khoản. Riêng chế độ VPN ngoài mà VPN rớt / sai nước → dừng ngay (mọi tài khoản chung mạng).
+
+**Google Flow:** lỗi ở bước video (vi phạm chính sách, quá tải, không lấy được video…) → không thử lại, dừng tính năng đó.
+
+Khi dừng: cảnh báo trên Dashboard + thông báo Windows; clip làm xong trước lỗi vẫn giữ, chạy lại chỉ làm clip còn thiếu.
+Tính năng còn lại vẫn chạy bình thường. Các bước ChatGPT/Flow tạo ảnh vẫn được thử lại theo `Số lần thử lại mỗi bước`.
 
 ## Thư mục
 

@@ -159,7 +159,7 @@ function withExactDialogue(plan, dialogue) {
  * ctx: { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached }
  */
 function buildScriptPrompt(ctx) {
-  const { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached } = ctx;
+  const { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached, sceneContext } = ctx;
     const timing = sceneTiming(config.scene_seconds || config.video_provider);
     let promptText = `[HỆ THỐNG: ÁP DỤNG MASTER AGENT TIKTOK UGC VIDEO FACTORY V3.1]\n\n`;
     if (masterAgent && masterAgent.instructions) {
@@ -205,6 +205,9 @@ function buildScriptPrompt(ctx) {
     }
     if (config.scene_decor) {
       promptText += `\n10. TRANG TRÍ THEO MÙA cho bối cảnh cửa hàng của 3 cảnh thoại: ${config.scene_decor}.`;
+    }
+    if (sceneContext && sceneContext.prompt) {
+      promptText += `\n11. BỐI CẢNH BẮT BUỘC của 3 cảnh thoại (thay cho bối cảnh cửa hàng mặc định của Master Agent; image_prompt và flow_prompt_text đều mô tả đúng bối cảnh này, giữ nhất quán cả 3 cảnh): ${sceneContext.prompt}`;
     }
   return promptText;
 }
