@@ -5,7 +5,7 @@
 // Bước video: VIDEO_STEP + VIDEO_OPTIONS (chọn công cụ tạo video, phần lõi ở core/videoChoice.js).
 const { FeatureRunner, StopError } = require('./featureRunner');
 const { withVideoChoice } = require('./videoChoice');
-const { withSceneContext } = require('./sceneContext');
+const { withImagePromptLibrary } = require('./imagePromptLibrary');
 
 class StepFeature extends FeatureRunner {
   emitProduct(product) {
@@ -118,6 +118,6 @@ class StepFeature extends FeatureRunner {
 }
 
 withVideoChoice(StepFeature);
-withSceneContext(StepFeature);
+withImagePromptLibrary(StepFeature);
 
 module.exports = { StepFeature, StopError };

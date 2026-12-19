@@ -14,7 +14,7 @@ const Logger = require('./core/logger');
 const ExtensionBridge = require('./core/extensionBridge');
 const { systemNotify, revealPath, openBrowser } = require('./core/notify');
 const { MuseAccountPool } = require('./muse/accountPool');
-const { normalizeContexts, listContexts, ROTATE } = require('./core/sceneContext');
+const { normalizePrompts, listPrompts, ROTATE } = require('./core/imagePromptLibrary');
 const museLib = require('./muse/muse');
 const { SaleFeature, RERUN_OPTIONS: SALE_RERUN, readClipSources } = require('./features/sale/saleFeature');
 const { ReviewFeature, RERUN_OPTIONS: REVIEW_RERUN } = require('./features/review/reviewFeature');
@@ -80,8 +80,8 @@ const RERUN = { sale: SALE_RERUN, review: REVIEW_RERUN };
 const publicProduct = (p, f) => {
   const { contentText, ...rest } = p;
   if (f) {
-    const ctx = f.contextFor(p);
-    rest.context = { choice: f.productContextChoice(p), name: ctx ? ctx.name : '', source: ctx ? ctx.source : '' };
+    const ip = f.imagePromptFor(p);
+    rest.imagePrompt = { choice: f.productImagePromptChoice(p), name: ip ? ip.name : '', source: ip ? ip.source : '' };
   }
   return rest;
 };
@@ -89,8 +89,7 @@ const publicProducts = f => f.queue.map(p => publicProduct(p, f));
 // Trạng thái chạy + các bước + lựa chọn công cụ tạo video (giao diện vẽ ô chọn từ đây, không cứng trong app.js)
 function featureStatus(name) {
   const f = features[name];
-  const { list, default: def } = f.contextState();
-  return { ...f.status(), steps: f.steps(), video: f.videoState(), contexts: { list, default: def } };
+  return { ...f.status(), steps: f.steps(), video: f.videoState(), imagePrompts: f.imagePromptState() };
 }
 function broadcastFeatureStatus() {
   for (const name of Object.keys(features)) broadcast('status', { feature: name, ...featureStatus(name) });
@@ -168,7 +167,7 @@ app.get('/api/state', wrap(() => ({
   features: { sale: featureState('sale'), review: featureState('review') },
   accounts: accountsState(),
   museBrowser: museBrowserPath(),
-  defaults: { saleImagePrompt: features.sale.defaultImagePrompt() },
+  defaults: { builtinImagePrompt: features.sale.defaultImagePrompt() },
   systemLogs: logger.recent.system || [],
   museLogs: logger.recent.muse || []
 })));
@@ -178,10 +177,10 @@ app.post('/api/settings', wrap(req => {
   const patch = req.body || {};
   if (patch.port !== undefined && Number(patch.port) !== PORT) sysLog.warn('Đổi cổng cần khởi động lại server.');
   if (patch.muse_proxy !== undefined) require('./muse/proxy').parseProxy(patch.muse_proxy); // sai định dạng → báo lỗi, không lưu
-  if (patch.scene_contexts !== undefined) patch.scene_contexts = normalizeContexts(patch.scene_contexts);
+  if (patch.image_prompts !== undefined) patch.image_prompts = normalizePrompts(patch.image_prompts);
   for (const name of Object.keys(features)) {
-    const d = patch[name] && patch[name].default_context;
-    if (d && d !== ROTATE && !(patch.scene_contexts || listContexts(settings)).some(c => c.id === d)) throw new Error('Bối cảnh mặc định không tồn tại');
+    const d = patch[name] && patch[name].default_image_prompt;
+    if (d && d !== ROTATE && !(patch.image_prompts || listPrompts(settings)).some(c => c.id === d)) throw new Error('Prompt ảnh mặc định không tồn tại');
   }
   if (patch.muse_network !== undefined && !['proxy', 'vpn'].includes(patch.muse_network)) throw new Error('Mạng cho Muse chỉ là "proxy" hoặc "vpn"');
   if (patch.muse_countries !== undefined) {
@@ -201,21 +200,23 @@ app.post('/api/settings', wrap(req => {
   return settings;
 }));
 
-// Chọn bối cảnh cho 1 hoặc nhiều sản phẩm: { productIds: [...] (hoặc productId), context: '' (theo mặc định) | 'none' | id }
-app.post('/api/:feature/context', wrap(req => {
+// Chọn prompt ảnh nhân vật cho 1 hoặc nhiều sản phẩm: { productIds: [...], choice: '' (theo mặc định) | 'builtin' | id }
+// Video Sale dùng prompt ở bước ảnh; Video Review đưa prompt cho ChatGPT ở bước kịch bản.
+const PROMPT_STEP = { sale: 'IMAGE', review: 'SCRIPT' };
+app.post('/api/:feature/image-prompt', wrap(req => {
   const name = req.params.feature;
   const f = featureOf(req);
   const body = req.body || {};
-  const { products, patch } = f.productContextPatch(body.productIds || body.productId, body.context);
+  const { products, patch } = f.productImagePromptPatch(body.productIds || body.productId, body.choice);
   saveSettings({ [name]: patch });
   if (products.length > 1) f.emit('queue'); else f.emit('product', products[0]);
-  const ctx = f.contextFor(products[0]);
-  const imageStep = name === 'sale' ? 'IMAGE' : 'IMAGES';
+  const step = PROMPT_STEP[name];
+  const opt = (RERUN[name] || []).find(o => o.value === step);
   return {
     count: products.length,
-    context: ctx && body.context ? ctx.name : '',
-    // Sản phẩm đã có ảnh: cần "Chạy lại từ…" bước ảnh để áp dụng bối cảnh mới
-    withImage: products.filter(p => f.isStepDone(p, imageStep)).map(p => p.name)
+    // Sản phẩm đã qua bước dùng prompt: cần "Chạy lại từ…" bước đó để áp dụng prompt mới
+    done: products.filter(p => f.isStepDone(p, step)).map(p => p.name),
+    rerunLabel: opt ? opt.label : step
   };
 }));
 

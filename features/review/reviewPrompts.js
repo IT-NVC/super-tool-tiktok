@@ -159,7 +159,7 @@ function withExactDialogue(plan, dialogue) {
  * ctx: { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached }
  */
 function buildScriptPrompt(ctx) {
-  const { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached, sceneContext } = ctx;
+  const { product, config, masterAgent, hookStyle, priceOpener, brollInScene, reviewerAttached, characterPrompt } = ctx;
     const timing = sceneTiming(config.scene_seconds || config.video_provider);
     let promptText = `[HỆ THỐNG: ÁP DỤNG MASTER AGENT TIKTOK UGC VIDEO FACTORY V3.1]\n\n`;
     if (masterAgent && masterAgent.instructions) {
@@ -206,8 +206,8 @@ function buildScriptPrompt(ctx) {
     if (config.scene_decor) {
       promptText += `\n10. TRANG TRÍ THEO MÙA cho bối cảnh cửa hàng của 3 cảnh thoại: ${config.scene_decor}.`;
     }
-    if (sceneContext && sceneContext.prompt) {
-      promptText += `\n11. BỐI CẢNH BẮT BUỘC của 3 cảnh thoại (thay cho bối cảnh cửa hàng mặc định của Master Agent; image_prompt và flow_prompt_text đều mô tả đúng bối cảnh này, giữ nhất quán cả 3 cảnh): ${sceneContext.prompt}`;
+    if (characterPrompt && characterPrompt.prompt) {
+      promptText += `\n11. PROMPT ẢNH NHÂN VẬT BẮT BUỘC cho 3 cảnh thoại (thay cho mô tả nhân vật và bối cảnh cửa hàng mặc định của Master Agent): image_prompt và flow_prompt_text của cả 3 cảnh đều phải mô tả đúng nhân vật, trang phục, bối cảnh, ánh sáng theo prompt dưới đây, giữ nhất quán cả 3 cảnh; mỗi cảnh chỉ đổi tư thế, cử chỉ, góc máy cho hợp lời thoại; vẫn tuân thủ các mục an toàn chính sách và không logo ở trên.\n"""\n${characterPrompt.prompt}\n"""`;
     }
   return promptText;
 }

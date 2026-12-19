@@ -138,13 +138,13 @@ function productHtml(name, p) {
   const pct = Math.round(p.progress || 0);
   const opts = (f.rerunOptions || []).map(o => `<option value="${o.value}" title="${esc(o.desc)}">${esc(o.label)}</option>`).join('');
   return `<div class="product ${done ? 'done' : ''} ${failed ? 'failed' : ''}" data-id="${p.id}">
-    <div class="p-top">${contextList().length ? `<input type="checkbox" class="p-sel" data-sel title="Chọn để gán bối cảnh hàng loạt (Shift + bấm để chọn cả đoạn)" ${state.selected[name].has(p.id) ? 'checked' : ''}>` : ''}<span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
+    <div class="p-top">${promptList().length ? `<input type="checkbox" class="p-sel" data-sel title="Chọn để gán prompt ảnh hàng loạt (Shift + bấm để chọn cả đoạn)" ${state.selected[name].has(p.id) ? 'checked' : ''}>` : ''}<span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
     <div class="bar"><div style="width:${pct}%"></div></div>
     <div class="steps">${steps}</div>
     ${p.error ? `<div class="p-err">${esc(p.error)}</div>` : ''}
     <div class="p-meta">
       ${p.museAccount ? `<span>Muse: <b>${esc(p.museAccount)}</b></span>` : ''}
-      ${productContextHtml(name, p)}
+      ${productPromptHtml(name, p)}
       <span class="p-actions">
         <button class="btn small" data-detail>Chi tiết</button>
         <button class="btn small" data-folder>Thư mục</button>
@@ -181,34 +181,34 @@ function renderProducts(name) {
   box.innerHTML = f.products.map(p => productHtml(name, p)).join('');
 }
 
-// Thanh gán bối cảnh hàng loạt: chọn nhiều sản phẩm → 1 bối cảnh
+// Thanh gán prompt ảnh hàng loạt: tích nhiều sản phẩm → 1 prompt
 function renderBulkBar(name) {
   const bar = $(`#${name}-bulk`);
   const products = state.features[name].products || [];
   if (!bar) return;
-  if (!contextList().length || !products.length) { bar.innerHTML = ''; return; }
+  if (!promptList().length || !products.length) { bar.innerHTML = ''; return; }
   const sel = state.selected[name];
-  const keep = bar.querySelector('[data-bulk-ctx]');
+  const keep = bar.querySelector('[data-bulk-ip]');
   const chosen = keep ? keep.value : '';
   const all = products.length && products.every(p => sel.has(p.id));
   bar.innerHTML = `<label class="bulk-all"><input type="checkbox" data-bulk-all ${all ? 'checked' : ''}> Chọn tất cả</label>
     <span class="muted">Đã chọn <b>${sel.size}</b>/${products.length}</span>
     <span style="flex:1"></span>
-    <select class="small" data-bulk-ctx>${contextOptions(chosen, [['', 'Theo bối cảnh mặc định'], ['none', 'Không dùng bối cảnh']])}</select>
-    <button class="btn small primary" data-bulk-apply ${sel.size ? '' : 'disabled'}>Gán bối cảnh cho ${sel.size || ''} sản phẩm đã chọn</button>
+    <span class="muted">Prompt ảnh nhân vật:</span>
+    <select class="small" data-bulk-ip>${promptOptions(chosen, [['', 'Theo prompt mặc định'], ['builtin', BUILTIN_LABEL[name]]])}</select>
+    <button class="btn small primary" data-bulk-apply ${sel.size ? '' : 'disabled'}>Gán cho ${sel.size || ''} sản phẩm đã chọn</button>
     ${sel.size ? '<button class="btn small" data-bulk-clear>Bỏ chọn</button>' : ''}`;
 }
 
-async function applyBulkContext(name) {
+async function applyBulkPrompt(name) {
   const ids = [...state.selected[name]];
-  const choice = $(`#${name}-bulk [data-bulk-ctx]`).value;
-  const label = $(`#${name}-bulk [data-bulk-ctx]`).selectedOptions[0].textContent;
+  const sel = $(`#${name}-bulk [data-bulk-ip]`);
+  const label = sel.selectedOptions[0].textContent;
   if (!ids.length) return;
-  if (!confirm(`Gán "${label}" cho ${ids.length} sản phẩm đã chọn?`)) return;
-  const r = await api('POST', `/api/${name}/context`, { productIds: ids, context: choice });
+  if (!confirm(`Gán prompt ảnh "${label}" cho ${ids.length} sản phẩm đã chọn?`)) return;
   state.selected[name].clear();
+  await assignPrompt(name, ids, sel.value, label);
   renderProducts(name);
-  if (r.withImage.length) alert(`Đã gán "${label}" cho ${r.count} sản phẩm.\n\n${r.withImage.length} sản phẩm đã có ảnh, cần "Chạy lại từ…" bước ảnh để tạo lại theo bối cảnh mới:\n${r.withImage.join('\n')}`);
 }
 
 function updateProduct(name, product) {
@@ -257,15 +257,12 @@ for (const name of FEATURES) {
       renderProducts(name);
     }
     if (e.target.matches('[data-bulk-clear]')) { state.selected[name].clear(); renderProducts(name); }
-    if (e.target.matches('[data-bulk-apply]')) run(() => applyBulkContext(name))();
+    if (e.target.matches('[data-bulk-apply]')) run(() => applyBulkPrompt(name))();
   });
   document.addEventListener('change', e => {
-    if (!e.target.matches(`#${name}-products [data-context]`)) return;
+    if (!e.target.matches(`#${name}-products [data-ip]`)) return;
     const id = e.target.closest('.product').dataset.id;
-    run(async () => {
-      const r = await api('POST', `/api/${name}/context`, { productIds: [id], context: e.target.value });
-      if (r.withImage.length) alert(`Đã chọn bối cảnh ${r.context ? `"${r.context}"` : 'theo mặc định / không dùng'}.\nSản phẩm này đã có ảnh: chọn "Chạy lại từ…" bước ảnh để tạo lại ảnh theo bối cảnh mới.`);
-    })();
+    run(() => assignPrompt(name, [id], e.target.value, e.target.selectedOptions[0].textContent))();
   });
   document.addEventListener('change', e => {
     if (!e.target.matches(`#${name}-products [data-step]`)) return;
@@ -451,10 +448,7 @@ const SETTINGS_SCHEMA = [
     ['chatgpt_motion_url', 'Link chat ChatGPT viết motion', 'text'],
     ['content_prompt', 'Prompt content', 'textarea'],
     ['content_max_syllables', 'Số âm tiết tối đa mỗi đoạn (trống = tự tính)', 'text'],
-    ['default_context', 'Bối cảnh mặc định (sản phẩm chưa chọn riêng)', 'context'],
-    ['image_prompt', 'Prompt tạo ảnh nhân vật (Google Flow; xoá trống rồi Lưu = về mặc định)', 'saleimageprompt'],
-    ['image_prompt_prefix', 'Thêm vào đầu prompt ảnh', 'textarea'],
-    ['image_prompt_suffix', 'Thêm vào cuối prompt ảnh', 'textarea'],
+    ['default_image_prompt', 'Prompt ảnh nhân vật mặc định (sản phẩm chưa chọn riêng)', 'ipdefault'],
     ['motion_prompt_prefix', 'Thêm vào đầu prompt motion', 'textarea'],
     ['motion_prompt_suffix', 'Thêm vào cuối prompt motion', 'textarea'],
     ['flow_url', 'Link Google Flow', 'text'],
@@ -476,84 +470,97 @@ const SETTINGS_SCHEMA = [
     ['global_reviewer_path', 'Ảnh người review', 'reviewer'],
     ['broll_enabled', 'Có B-roll', 'bool'],
     ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (video cảnh tự chèn)|overlay=Video B-roll riêng chèn lên'],
-    ['default_context', 'Bối cảnh mặc định (sản phẩm chưa chọn riêng)', 'context'],
+    ['default_image_prompt', 'Prompt ảnh nhân vật mặc định (sản phẩm chưa chọn riêng)', 'ipdefault'],
     ['scene_decor', 'Trang trí theo mùa (tuỳ chọn)', 'text'],
-    ['image_prompt_prefix', 'Thêm vào đầu prompt ảnh (mọi cảnh + B-roll)', 'textarea', 'Ghép vào trước prompt ảnh ChatGPT viết cho từng cảnh. Chỉ áp dụng cho ảnh tạo mới (ảnh đã có không tạo lại).'],
-    ['image_prompt_suffix', 'Thêm vào cuối prompt ảnh (mọi cảnh + B-roll)', 'textarea', 'Ghép vào sau prompt ảnh của từng cảnh, vd phong cách ánh sáng, bối cảnh, trang phục.'],
     ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
     ['merge_video', 'Ghép video cuối', 'bool']
   ] }
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Bối cảnh: thư viện (Cài đặt) + chọn cho từng sản phẩm
+// Prompt tạo ảnh nhân vật: danh sách nhiều prompt (Cài đặt) + chọn cho từng sản phẩm / nhiều sản phẩm
 // ---------------------------------------------------------------------------------------------------------------------
-const contextList = () => (state.settings.scene_contexts || []).filter(c => c && c.id && c.name);
-const CTX_SELECT_HEAD = [['', 'Không dùng (prompt như cũ)'], ['__rotate__', 'Xoay vòng các bối cảnh theo thứ tự sản phẩm']];
-function contextOptions(selected, head, list = contextList()) {
+const promptList = () => (state.settings.image_prompts || []).filter(c => c && c.id && c.name);
+// Không chọn prompt nào: Video Sale dùng prompt gốc (config/image_prompt.txt), Video Review để ChatGPT tự viết như cũ
+const BUILTIN_LABEL = { sale: 'Prompt gốc của tool', review: 'ChatGPT tự viết (như cũ)' };
+const defaultSelectHead = name => [['', BUILTIN_LABEL[name]], ['__rotate__', 'Xoay vòng các prompt theo thứ tự sản phẩm']];
+function promptOptions(selected, head, list = promptList()) {
   return [...head, ...list.map(c => [c.id, c.name])]
     .map(([v, t]) => `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(t)}</option>`).join('');
 }
 
-function contextItemHtml(c) {
-  return `<div class="ctx-item" data-ctx-id="${esc(c.id || '')}">
-    <div class="ctx-head"><input type="text" class="ctx-name" placeholder="Tên bối cảnh, vd Showroom, Nhà bếp, Ngoài trời" value="${esc(c.name || '')}">
-    <button class="btn small danger" data-ctx-del>Xoá</button></div>
-    <textarea class="ctx-prompt" placeholder="Mô tả bối cảnh cho prompt tạo ảnh, vd: Căn bếp gia đình hiện đại tông gỗ sáng, ánh sáng tự nhiên buổi sáng từ cửa sổ...">${esc(c.prompt || '')}</textarea>
+function promptItemHtml(c) {
+  return `<div class="ip-item" data-ip-id="${esc(c.id || '')}">
+    <div class="ip-head"><input type="text" class="ip-name" placeholder="Tên prompt, vd Showroom nữ, Nhà bếp, Ngoài trời nam" value="${esc(c.name || '')}">
+    <button class="btn small" data-ip-dup>Nhân bản</button><button class="btn small danger" data-ip-del>Xoá</button></div>
+    <textarea class="ip-prompt" placeholder="Prompt tạo ảnh nhân vật đầy đủ: bối cảnh, nhân vật, trang phục, ánh sáng, cách cầm sản phẩm...">${esc(c.prompt || '')}</textarea>
   </div>`;
 }
 
-function renderContextLibrary() {
+const newPromptId = () => `img_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
+function renderPromptLibrary() {
   const card = document.createElement('div');
-  card.className = 'card ctx-card';
-  card.innerHTML = `<h4>Bối cảnh</h4>
-    <div class="muted ctx-help">Mỗi bối cảnh được ghép vào prompt tạo ảnh (Video Sale: ảnh nhân vật; Video Review: ảnh cảnh thoại và kịch bản ChatGPT),
-      thay cho bối cảnh có sẵn trong prompt. Chọn bối cảnh mặc định cho từng tính năng ở dưới, hoặc chọn riêng trên thẻ từng sản phẩm.
-      Bấm <b>Lưu cài đặt</b> sau khi sửa.</div>
-    <div id="ctx-list">${contextList().map(contextItemHtml).join('') || '<div class="muted ctx-empty">Chưa có bối cảnh nào.</div>'}</div>
-    <button class="btn small" id="ctx-add">+ Thêm bối cảnh</button>`;
+  card.className = 'card ip-card';
+  card.innerHTML = `<h4>Prompt tạo ảnh nhân vật</h4>
+    <div class="muted ip-help">Mỗi mục là 1 prompt đầy đủ. <b>Video Sale</b>: prompt được chọn thay hẳn prompt gửi Google Flow để tạo ảnh nhân vật.
+      <b>Video Review</b>: prompt được chọn gửi cho ChatGPT làm mô tả nhân vật + bối cảnh bắt buộc khi viết kịch bản 3 cảnh.
+      Chọn prompt mặc định cho từng tính năng ở dưới, chọn riêng trên thẻ sản phẩm, hoặc tích nhiều sản phẩm rồi gán 1 lần. Bấm <b>Lưu cài đặt</b> sau khi sửa.</div>
+    <div id="ip-list">${promptList().map(promptItemHtml).join('') || '<div class="muted ip-empty">Chưa có prompt nào: Video Sale đang dùng prompt gốc, Video Review để ChatGPT tự viết.</div>'}</div>
+    <button class="btn small" id="ip-add">+ Thêm prompt</button>
+    <button class="btn small" id="ip-add-builtin" title="Thêm 1 prompt mới bắt đầu từ prompt gốc của tool để sửa">+ Thêm từ prompt gốc</button>`;
   $('#settings-form').prepend(card);
+  const add = c => {
+    const empty = card.querySelector('.ip-empty');
+    if (empty) empty.remove();
+    $('#ip-list').insertAdjacentHTML('beforeend', promptItemHtml({ id: newPromptId(), ...c }));
+    $('#ip-list .ip-item:last-child .ip-name').focus();
+  };
   card.addEventListener('click', e => {
-    if (e.target.matches('[data-ctx-del]')) {
-      const item = e.target.closest('.ctx-item');
-      const nm = item.querySelector('.ctx-name').value || 'bối cảnh này';
-      if (confirm(`Xoá "${nm}"? Sản phẩm đang dùng sẽ về bối cảnh mặc định (bấm Lưu cài đặt để áp dụng).`)) item.remove();
+    const item = e.target.closest('.ip-item');
+    if (e.target.matches('[data-ip-del]')) {
+      const nm = item.querySelector('.ip-name').value || 'prompt này';
+      if (confirm(`Xoá "${nm}"? Sản phẩm đang dùng sẽ về prompt mặc định (bấm Lưu cài đặt để áp dụng).`)) item.remove();
     }
-    if (e.target.id === 'ctx-add') {
-      const empty = card.querySelector('.ctx-empty');
-      if (empty) empty.remove();
-      $('#ctx-list').insertAdjacentHTML('beforeend', contextItemHtml({ id: `ctx_${Date.now().toString(36)}` }));
-      $('#ctx-list .ctx-item:last-child .ctx-name').focus();
-    }
-    refreshContextSelects();
+    if (e.target.matches('[data-ip-dup]')) add({ name: `${item.querySelector('.ip-name').value} (bản sao)`, prompt: item.querySelector('.ip-prompt').value });
+    if (e.target.id === 'ip-add') add({});
+    if (e.target.id === 'ip-add-builtin') add({ name: 'Prompt gốc (sửa)', prompt: state.defaults.builtinImagePrompt || '' });
+    refreshPromptSelects();
   });
-  card.addEventListener('input', e => { if (e.target.matches('.ctx-name')) refreshContextSelects(); });
+  card.addEventListener('input', e => { if (e.target.matches('.ip-name')) refreshPromptSelects(); });
 }
 
-// Ô "Bối cảnh mặc định" cập nhật ngay theo thư viện đang sửa (chưa cần Lưu)
-function refreshContextSelects() {
-  const list = readContextLibrary().filter(c => c.name);
-  document.querySelectorAll('select[data-ctx-select]').forEach(sel => {
+// Ô "Prompt mặc định" của 2 tính năng cập nhật ngay theo danh sách đang sửa (chưa cần Lưu)
+function refreshPromptSelects() {
+  const list = readPromptLibrary().filter(c => c.name);
+  document.querySelectorAll('select[data-ip-select]').forEach(sel => {
     const v = sel.value;
-    sel.innerHTML = contextOptions(v, CTX_SELECT_HEAD, list);
+    sel.innerHTML = promptOptions(v, defaultSelectHead(sel.dataset.ipSelect), list);
     if (sel.value !== v) sel.value = '';
   });
 }
 
-function readContextLibrary() {
-  return [...document.querySelectorAll('#ctx-list .ctx-item')]
-    .map(el => ({ id: el.dataset.ctxId, name: el.querySelector('.ctx-name').value.trim(), prompt: el.querySelector('.ctx-prompt').value.trim() }))
+function readPromptLibrary() {
+  return [...document.querySelectorAll('#ip-list .ip-item')]
+    .map(el => ({ id: el.dataset.ipId, name: el.querySelector('.ip-name').value.trim(), prompt: el.querySelector('.ip-prompt').value.trim() }))
     .filter(c => c.name || c.prompt);
 }
 
-function productContextHtml(name, p) {
-  if (!contextList().length) return '';
-  const c = p.context || {};
-  const def = (state.features[name].contexts || {}).default || '';
-  const defName = def === '__rotate__' ? 'xoay vòng' : (contextList().find(x => x.id === def) || {}).name || 'không dùng';
-  const now = c.name ? `đang dùng: ${c.name}` : 'không dùng bối cảnh';
-  return `<label class="p-ctx" title="${esc(now)}">Bối cảnh
-    <select class="small" data-context>${contextOptions(c.choice || '', [['', `Mặc định (${defName}${!c.choice && c.name && def === '__rotate__' ? `: ${c.name}` : ''})`], ['none', 'Không dùng']])}</select></label>`;
+// Ô chọn prompt trên thẻ sản phẩm
+function productPromptHtml(name, p) {
+  if (!promptList().length) return '';
+  const c = p.imagePrompt || {};
+  const def = (state.features[name].imagePrompts || {}).default || '';
+  const defName = def === '__rotate__' ? `xoay vòng${!c.choice && c.name ? `: ${c.name}` : ''}` : (promptList().find(x => x.id === def) || {}).name || BUILTIN_LABEL[name];
+  return `<label class="p-ip" title="Prompt tạo ảnh nhân vật: ${esc(c.name || BUILTIN_LABEL[name])}">Prompt ảnh
+    <select class="small" data-ip>${promptOptions(c.choice || '', [['', `Mặc định (${defName})`], ['builtin', BUILTIN_LABEL[name]]])}</select></label>`;
+}
+
+// Gán prompt cho sản phẩm (1 hoặc nhiều); báo sản phẩm nào cần chạy lại bước dùng prompt
+async function assignPrompt(name, ids, choice, label) {
+  const r = await api('POST', `/api/${name}/image-prompt`, { productIds: ids, choice });
+  if (r.done.length) alert(`Đã gán "${label}" cho ${r.count} sản phẩm.\n\n${r.done.length} sản phẩm đã làm xong bước dùng prompt này, muốn áp dụng thì chọn "Chạy lại từ… → ${r.rerunLabel}":\n${r.done.join('\n')}`);
+  return r;
 }
 
 function getPath(obj, prefix, key) { return prefix ? (obj[prefix] || {})[key] : obj[key]; }
@@ -566,15 +573,14 @@ function renderSettings() {
     let input;
     if (type === 'bool') input = `<input type="checkbox" id="${id}" ${v ? 'checked' : ''}>`;
     else if (type === 'textarea') input = `<textarea id="${id}">${esc(v || '')}</textarea>`;
-    else if (type === 'context') input = `<select id="${id}" data-ctx-select>${contextOptions(v || '', CTX_SELECT_HEAD)}</select>`;
-    else if (type === 'saleimageprompt') input = `<textarea id="${id}" class="tall">${esc(v || state.defaults.saleImagePrompt || '')}</textarea>`;
+    else if (type === 'ipdefault') input = `<select id="${id}" data-ip-select="${group.prefix}">${promptOptions(v || '', defaultSelectHead(group.prefix))}</select>`;
     else if (type === 'lines') input = `<textarea id="${id}">${esc((v || []).join('\n'))}</textarea>`;
     else if (type === 'reviewer') input = `<div><input type="file" id="${id}" accept="image/*"><div class="muted" style="font-size:12px">${esc(v || 'chưa có')}</div>${v ? `<img class="reviewer-img" src="/api/review/reviewer-image?t=${Date.now()}">` : ''}</div>`;
     else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
     else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
     return `<div class="field"><label for="${id}" title="${esc(help || '')}">${esc(label)}</label>${input}</div>`;
   }).join('')}</div>`).join('');
-  renderContextLibrary();
+  renderPromptLibrary();
   const net = $('#set-g-muse_network');
   if (net) {
     const note = document.createElement('div');
@@ -611,11 +617,10 @@ $('#save-settings').addEventListener('click', run(async () => {
       if (type === 'bool') target[key] = el.checked;
       else if (type === 'number') target[key] = el.value === '' ? '' : Number(el.value);
       else if (type === 'lines') target[key] = el.value.split('\n').map(x => x.trim()).filter(Boolean);
-      else if (type === 'saleimageprompt') target[key] = el.value.trim() === String(state.defaults.saleImagePrompt || '').trim() ? '' : el.value.trim(); // giống mặc định → lưu trống
       else target[key] = el.value;
     }
   }
-  patch.scene_contexts = readContextLibrary();
+  patch.image_prompts = readPromptLibrary();
   state.settings = await api('POST', '/api/settings', patch);
   renderSettings();
   toast('Đã lưu cài đặt ✓');

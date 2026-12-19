@@ -270,17 +270,17 @@ class SaleFeature extends StepFeature {
     this.success(`[B1] Đã viết content cho "${product.name}"`, dir);
   }
 
-  // Prompt ảnh nhân vật mặc định (file config/image_prompt.txt)
+  // Prompt gốc của ảnh nhân vật (file config/image_prompt.txt)
   defaultImagePrompt() {
     const file = this.resolve(this.config.image_prompt_file || 'config/image_prompt.txt');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : 'Bối cảnh là một showroom bán lẻ lớn tại Việt Nam...';
   }
 
-  // Prompt gửi Google Flow: [thêm vào đầu] + prompt ảnh (tự sửa trong Cài đặt, trống = mặc định) + [bối cảnh của
-  // sản phẩm] + [thêm vào cuối]
+  // Prompt gửi Google Flow: prompt ảnh nhân vật chọn cho sản phẩm (Cài đặt → Prompt tạo ảnh nhân vật), chưa chọn thì
+  // prompt gốc
   imagePromptText(product = null) {
-    const main = String(this.config.image_prompt || '').trim() || this.defaultImagePrompt();
-    return [this.config.image_prompt_prefix, main, this.contextInstructionFor(product), this.config.image_prompt_suffix].map(s => String(s || '').trim()).filter(Boolean).join('\n\n');
+    const chosen = this.imagePromptFor(product);
+    return chosen ? chosen.prompt : this.defaultImagePrompt();
   }
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -294,8 +294,8 @@ class SaleFeature extends StepFeature {
     const img = this.resolveImage(product, 'product');
     if (!img) throw new Error(`Không tìm thấy ảnh sản phẩm "${product.productFileName}"`);
     const promptText = this.imagePromptText(product);
-    const ctx = this.contextFor(product);
-    if (ctx) this.log(`[B2] "${product.name}": bối cảnh "${ctx.name}"`, dir);
+    const chosen = this.imagePromptFor(product);
+    this.log(`[B2] "${product.name}": prompt ảnh nhân vật "${chosen ? chosen.name : 'prompt gốc'}"`, dir);
     const jobId = `sale_flowimg_${product.id}_${Date.now()}`;
     this.log(`[B2] "${product.name}": mở Google Flow, tạo ảnh nhân vật cầm sản phẩm...`, dir);
     const result = await this.extJob('RUN_FLOW_IMAGE', {

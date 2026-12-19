@@ -9,7 +9,7 @@
   "muse_network": "proxy",
   "muse_countries": "",
   "muse_proxy": "",
-  "scene_contexts": [],
+  "image_prompts": [],
   "notify": true,
   "sale": {
     "content_dir": "input/sale/content",
@@ -22,11 +22,8 @@
     "chatgpt_motion_url": "https://chatgpt.com/g/<project-id>/c/<chat-motion>",
     "content_prompt": "Viết cho tôi sản phẩm này, lưu ý là không phải tạo hình ảnh.",
     "content_max_syllables": "",
-    "default_context": "",
-    "product_contexts": {},
-    "image_prompt": "",
-    "image_prompt_prefix": "",
-    "image_prompt_suffix": "",
+    "default_image_prompt": "",
+    "product_image_prompts": {},
     "motion_prompt_prefix": "",
     "motion_prompt_suffix": "",
     "flow_url": "https://labs.google/fx/tools/flow",
@@ -80,10 +77,8 @@
     "broll_enabled": true,
     "broll_mode": "in_scene",
     "scene_decor": "",
-    "image_prompt_prefix": "",
-    "image_prompt_suffix": "",
-    "default_context": "",
-    "product_contexts": {},
+    "default_image_prompt": "",
+    "product_image_prompts": {},
     "max_retries_per_step": 2
   }
 }

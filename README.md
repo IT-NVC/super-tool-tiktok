@@ -86,22 +86,20 @@ riêng của tool, và **mỗi phiên đi Internet qua proxy riêng** — ChatGP
 - Nên dùng proxy residential/ISP cố định (sticky) ở quốc gia Muse hỗ trợ (vd. Mỹ), mỗi tài khoản một IP riêng.
   Dịch vụ VPN có cổng HTTP/SOCKS5 cũng dùng được. Bật VPN cho cả máy thì mọi thứ (cả ChatGPT, Flow) đều đổi vùng.
 
-## Prompt ảnh và bối cảnh
+## Prompt tạo ảnh nhân vật (nhiều prompt, chọn theo sản phẩm)
 
-**Prompt ảnh tự chỉnh** (Cài đặt):
-- Video Sale: sửa thẳng **Prompt tạo ảnh nhân vật** (mặc định lấy từ `config/image_prompt.txt`; xoá trống rồi Lưu = về mặc định),
-  thêm **Thêm vào đầu / cuối prompt ảnh**.
-- Video Review: **Thêm vào đầu / cuối prompt ảnh** ghép vào prompt ảnh ChatGPT viết cho từng cảnh (cả B-roll).
+Cài đặt → **Prompt tạo ảnh nhân vật**: tạo nhiều prompt, mỗi prompt là 1 prompt **đầy đủ** (bối cảnh, nhân vật, trang phục,
+ánh sáng, cách cầm sản phẩm…). **+ Thêm từ prompt gốc** tạo 1 prompt mới bắt đầu từ `config/image_prompt.txt` để sửa;
+**Nhân bản** để làm biến thể.
 
-**Bối cảnh** (Cài đặt → Bối cảnh): tạo nhiều bối cảnh (tên + mô tả), vd Showroom, Nhà bếp, Ngoài trời.
-- Mỗi tính năng có **Bối cảnh mặc định**: không dùng / 1 bối cảnh / **xoay vòng** các bối cảnh theo thứ tự sản phẩm.
-- Trên thẻ từng sản phẩm chọn **Bối cảnh** riêng (Mặc định / Không dùng / bối cảnh cụ thể); lựa chọn được lưu theo sản phẩm.
-- **Gán hàng loạt**: tích ô ở góc thẻ sản phẩm (Shift + bấm = chọn cả đoạn, hoặc **Chọn tất cả**) → chọn bối cảnh trên thanh
-  phía trên danh sách → **Gán bối cảnh cho N sản phẩm đã chọn**.
-- Bối cảnh được ghép vào prompt ảnh như "BỐI CẢNH BẮT BUỘC", thay cho bối cảnh có sẵn trong prompt: Video Sale → ảnh nhân vật;
-  Video Review → ảnh cảnh thoại + kịch bản ChatGPT (B-roll giữ nguyên).
-- Chỉ áp dụng cho ảnh tạo mới: sản phẩm đã có ảnh → "Chạy lại từ…" bước ảnh để tạo lại theo bối cảnh mới.
-  Mã chung ở `core/sceneContext.js` (tính năng mới chỉ cần gọi `contextInstructionFor(product)`).
+- **Video Sale**: prompt được chọn **thay hẳn** prompt gửi Google Flow tạo ảnh nhân vật. Không chọn → prompt gốc.
+- **Video Review**: prompt được chọn gửi cho ChatGPT làm mô tả nhân vật + bối cảnh **bắt buộc** khi viết kịch bản; ChatGPT
+  viết prompt ảnh / video 3 cảnh theo đúng prompt đó (mỗi cảnh chỉ đổi tư thế, cử chỉ). Không chọn → ChatGPT tự viết như cũ.
+- Mỗi tính năng có **Prompt ảnh nhân vật mặc định**: prompt gốc / 1 prompt / **xoay vòng** các prompt theo thứ tự sản phẩm.
+- Thẻ sản phẩm có ô **Prompt ảnh** để chọn riêng. **Gán hàng loạt**: tích ô ở góc thẻ (Shift + bấm = chọn cả đoạn, hoặc
+  **Chọn tất cả**) → chọn prompt trên thanh phía trên danh sách → **Gán cho N sản phẩm đã chọn**.
+- Sản phẩm đã qua bước dùng prompt cần "Chạy lại từ…" để áp dụng prompt mới: Video Sale → **B2: Ảnh Flow**,
+  Video Review → **B1: Kịch bản**. Mã chung ở `core/imagePromptLibrary.js`.
 
 ## Lỗi khi tạo video
 
