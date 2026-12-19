@@ -28,14 +28,28 @@ const REGION_RE = new RegExp([
   'unsupported\\s+(?:region|country|location)'
 ].join('|'), 'i');
 
+// Muse / công cụ tạo video đang quá tải (lỗi tạm thời, không phải do tài khoản) → chờ rồi gửi lại.
+// Kiểm tra TRƯỚC LIMIT_RE vì câu báo quá tải thường kèm "thử lại sau vài phút".
+const OVERLOAD_RE = new RegExp([
+  'quá\\s+tải',
+  '\\boverload(?:ed)?\\b',
+  '\\b(?:high|heavy|unusually\\s+high)\\s+(?:demand|traffic|load)\\b',
+  '\\b(?:servers?|service|system|tool)\\s+(?:is|are)\\s+(?:currently\\s+)?(?:busy|overloaded|at\\s+capacity|unavailable)\\b',
+  '\\bat\\s+(?:full\\s+)?capacity\\b',
+  '\\btry\\s+again\\s+in\\s+a\\s+(?:few|couple\\s+of)\\s+(?:minutes|moments)\\b',
+  '(?:hệ\\s+thống|máy\\s+chủ|công\\s+cụ(?:\\s+tạo\\s+(?:video|ảnh))?)\\s+(?:đang\\s+)?(?:bận|quá\\s+tải|gián\\s+đoạn)',
+  'thử\\s+lại\\s+sau\\s+(?:vài|ít|một\\s+vài|một\\s+lát|giây\\s+lát)'
+].join('|'), 'i');
+
 // Muse từ chối / không tạo được (không phải do tài khoản)
 const REFUSE_RE = /(?:chưa|không)\s+(?:thể\s+)?tạo\s+được|không\s+thể\s+tạo|vi\s+phạm\s+(?:chính\s+sách|nguyên\s+tắc|tiêu\s+chuẩn)|can'?t\s+(?:create|generate|make)|cannot\s+(?:create|generate|make)|couldn'?t\s+(?:create|generate|make)|unable\s+to\s+(?:create|generate|make)|violates?\s+(?:our\s+)?(?:policy|policies|guidelines)/i;
 
-/** 'region' | 'limit' | 'refused' | null */
+/** 'region' | 'overload' | 'limit' | 'refused' | null */
 function classifyReply(text) {
   const t = String(text || '');
   if (!t.trim()) return null;
   if (REGION_RE.test(t)) return 'region';
+  if (OVERLOAD_RE.test(t)) return 'overload';
   if (LIMIT_RE.test(t)) return 'limit';
   if (REFUSE_RE.test(t)) return 'refused';
   return null;
@@ -43,6 +57,7 @@ function classifyReply(text) {
 
 const KIND_LABEL = {
   limit: 'Tài khoản Muse bị giới hạn / hết lượt tạo',
+  overload: 'Muse đang quá tải',
   region: 'Muse không hỗ trợ khu vực / quốc gia của tài khoản',
   cookie: 'Cookie tài khoản Muse hết hạn hoặc không hợp lệ',
   refused: 'Muse từ chối tạo video',
@@ -61,4 +76,4 @@ class MuseError extends Error {
   }
 }
 
-module.exports = { classifyReply, LIMIT_RE, REGION_RE, REFUSE_RE, KIND_LABEL, MuseError };
+module.exports = { classifyReply, LIMIT_RE, OVERLOAD_RE, REGION_RE, REFUSE_RE, KIND_LABEL, MuseError };

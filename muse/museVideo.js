@@ -4,6 +4,8 @@
 // tài khoản đó rồi chuyển sang tài khoản tiếp theo làm tiếp các cảnh còn thiếu. Mỗi tài khoản chỉ thử 1 lần cho mỗi
 // sản phẩm; thử hết mọi tài khoản dùng được mà vẫn lỗi → MuseError('no_account') để tính năng dừng.
 // Riêng VPN ngoài rớt / sai quốc gia: mọi tài khoản dùng chung mạng nên dừng ngay.
+// Muse báo quá tải: chờ 30s rồi gửi lại trên cùng tài khoản (tối đa 3 lần); vẫn quá tải → chuyển tài khoản tiếp theo
+// nhưng KHÔNG khoá tài khoản đó; khi các tài khoản khác hết lượt / lỗi hết thì quay lại dùng tài khoản đã quá tải.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -30,13 +32,29 @@ async function runMuseScenes(o) {
   if (!alive()) throw new StopError();
   const tried = new Set(); // tài khoản đã thử cho sản phẩm này
   const failures = []; // [{ account, scene, message }]
+  const overloaded = new Set(); // tài khoản bỏ qua vì Muse quá tải (không phải lỗi tài khoản) → được dùng lại sau
+  let reuseRounds = 0;
+  let prefer = null; // tài khoản quá tải được quay lại dùng: ưu tiên lấy trước tài khoản chưa dùng
   let pending = [...o.scenes];
+  // Đưa các tài khoản đã quá tải trở lại (bỏ khỏi danh sách đã thử) và ưu tiên dùng chúng ngay
+  const reuseOverloaded = (why) => {
+    if (!overloaded.size || reuseRounds >= MAX_OVERLOAD_REUSE) return false;
+    reuseRounds++;
+    for (const id of overloaded) tried.delete(id);
+    prefer = new Set(overloaded);
+    overloaded.clear();
+    o.log(`♻️ ${why} → quay lại tài khoản Muse lúc trước bị quá tải (vòng ${reuseRounds}/${MAX_OVERLOAD_REUSE})...`);
+    return true;
+  };
 
   while (pending.length) {
     let lease;
     try {
-      lease = await acquireWorking(o, tried, failures);
+      lease = await acquireWorking(o, tried, failures, prefer);
+      prefer = null;
     } catch (e) {
+      // Không còn tài khoản nào khác dùng được → quay lại tài khoản lúc trước bị quá tải
+      if (e.museKind === 'no_account' && reuseOverloaded('Không còn tài khoản Muse nào khác dùng được')) continue;
       if (e.museKind === 'no_account' && failures.length) {
         e.message = `Đã thử hết tài khoản Muse dùng được mà vẫn lỗi (${failures.length} lần):\n` +
           failures.map(f => `• ${f.account}${f.scene ? ` (${f.scene})` : ''}: ${f.message}`).join('\n') +
@@ -44,19 +62,31 @@ async function runMuseScenes(o) {
       }
       throw e;
     }
-    pending = await runOnAccount(o, lease, pending, tried, failures);
+    const before = failures.length;
+    pending = await runOnAccount(o, lease, pending, tried, failures, overloaded);
+    // Tài khoản kế tiếp hết lượt / lỗi → quay lại ngay tài khoản lúc trước bị quá tải (Muse có thể đã hết quá tải)
+    const last = failures.length > before ? failures[failures.length - 1] : null;
+    if (pending.length && last && last.kind !== 'overload') {
+      reuseOverloaded(`Tài khoản "${last.account}" ${last.kind === 'limit' ? 'hết lượt' : 'bị lỗi'}`);
+    }
   }
 }
 
+// Muse quá tải: chờ rồi gửi lại trên cùng tài khoản; quá số lần thì chuyển tài khoản.
+const OVERLOAD_RETRY_MS = 30000;
+const OVERLOAD_RETRIES = 3;
+// Số vòng tối đa quay lại các tài khoản từng quá tải (tránh lặp mãi khi mọi tài khoản đều quá tải)
+const MAX_OVERLOAD_REUSE = 3;
+
 // Lấy tài khoản mở được khung chat Muse (và đúng quốc gia). Tài khoản lỗi ở bước này → ghi lỗi, đổi tài khoản khác.
-async function acquireWorking(o, tried, failures) {
+async function acquireWorking(o, tried, failures, prefer = null) {
   const { pool, runner, runId, label, log } = o;
   const alive = () => runner.isCurrent(runId);
   let waiting = false;
   for (;;) {
     let lease;
     try {
-      lease = await pool.acquire(runner.feature, label, log, tried);
+      lease = await pool.acquire(runner.feature, label, log, tried, prefer);
     } catch (e) {
       // Không còn tài khoản rảnh nhưng còn tài khoản chưa thử đang bận cho tính năng kia → chờ nó xong
       const busy = e.museKind === 'no_account' && pool.busyAccounts ? pool.busyAccounts(tried) : [];
@@ -98,7 +128,7 @@ function waitFor(ms, alive) {
 }
 
 // Làm các cảnh còn thiếu bằng 1 tài khoản. Trả về các cảnh chưa làm được ([] = xong hết).
-async function runOnAccount(o, lease, pending, tried, failures) {
+async function runOnAccount(o, lease, pending, tried, failures, overloaded) {
   const { pool, runner, runId, label, log } = o;
   const alive = () => runner.isCurrent(runId);
   const acc = lease.account;
@@ -109,6 +139,10 @@ async function runOnAccount(o, lease, pending, tried, failures) {
   const removeCancel = runner.addCancel(() => { pool.dropSession(acc).catch(() => {}); });
   const tmpRoot = path.join(os.tmpdir(), 'super-tool-tiktok-muse', crypto.randomUUID().slice(0, 8));
   const left = [...pending];
+  const retryMs = o.overloadRetryMs ?? OVERLOAD_RETRY_MS;
+  const retries = o.overloadRetries ?? OVERLOAD_RETRIES;
+  let overloadTries = 0; // số lần đã gửi lại cảnh hiện tại vì quá tải
+  let late = null; // video Muse tự tạo xong trong lúc chờ sau khi báo quá tải (khỏi gửi lại → không bị trùng)
   try {
     while (left.length) {
       if (!alive()) throw new StopError();
@@ -116,13 +150,15 @@ async function runOnAccount(o, lease, pending, tried, failures) {
       try {
         const dir = path.join(tmpRoot, `scene_${scene.index}`);
         fs.mkdirSync(dir, { recursive: true });
-        const images = (scene.attachments || []).map(a => {
+        const images = late ? [] : (scene.attachments || []).map(a => {
           const dest = path.join(dir, a.as);
           fs.copyFileSync(a.src, dest);
           return dest;
         });
-        log(`🎬 ${scene.name}: gửi ${images.length} ảnh + prompt cho Muse (tài khoản "${acc.name}")...`);
-        const r = await session.generate({
+        if (!late) log(`🎬 ${scene.name}: gửi ${images.length} ảnh + prompt cho Muse (tài khoản "${acc.name}")...`);
+        const got = late;
+        late = null;
+        const r = got || await session.generate({
           kind: 'video',
           prompt: scene.message,
           images,
@@ -141,13 +177,34 @@ async function runOnAccount(o, lease, pending, tried, failures) {
         log(`💾 ${scene.name}: đã lưu ${path.basename(scene.target)} (${(r.size / 1048576).toFixed(1)} MB)`);
         if (o.onSaved) o.onSaved(scene, scene.target);
         left.shift();
+        overloadTries = 0;
       } catch (err) {
         if (err instanceof StopError || err.stopped || err.museKind === 'stopped' || !alive()) throw new StopError();
         const e = err.museKind ? err : new MuseError(isProxyError(err) ? 'proxy' : 'other', err.message);
+        if (e.museKind === 'overload') {
+          if (overloadTries < retries) {
+            overloadTries++;
+            log(`⏳ ${scene.name}: Muse đang quá tải — ${Math.round(retryMs / 1000)}s nữa gửi lại (lần ${overloadTries}/${retries}, tài khoản "${acc.name}")...`);
+            // Trong lúc chờ vẫn theo dõi khung chat: Muse có thể tự thử lại ngầm và gửi video → lấy luôn, không gửi lại
+            if (session.awaitLate) {
+              late = await session.awaitLate(retryMs, () => !alive(), m => log(`${scene.name}: ${m}`)).catch(() => null);
+            } else {
+              await waitFor(retryMs, alive);
+            }
+            if (!alive()) throw new StopError();
+            if (late) {
+              log(`✅ ${scene.name}: Muse đã tự tạo xong video trong lúc chờ → dùng video này, không gửi lại`);
+              overloadTries--; // không tính là 1 lần gửi lại
+            }
+            continue;
+          }
+          e.message = `${e.message} (đã gửi lại ${retries} lần, vẫn quá tải)`;
+          if (overloaded) overloaded.add(acc.id); // không khoá tài khoản, sẽ dùng lại khi tài khoản khác hết lượt
+        }
         tried.add(acc.id);
         await pool.recordFailure(acc, e, { feature: runner.feature, product: label, scene: scene.name });
         const msg = `${KIND_LABEL[e.museKind] || KIND_LABEL.other}: ${e.message}`;
-        failures.push({ account: acc.name, scene: scene.name, message: msg });
+        failures.push({ account: acc.name, scene: scene.name, kind: e.museKind, message: msg });
         log(`❌ Tài khoản Muse "${acc.name}" lỗi ở ${scene.name} — ${msg}`);
         log(`↷ Chuyển sang tài khoản Muse tiếp theo để làm ${left.map(s => s.name).join(', ')}...`);
         return left;

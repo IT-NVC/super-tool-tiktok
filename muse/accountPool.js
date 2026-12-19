@@ -503,11 +503,12 @@ class MuseAccountPool extends EventEmitter {
    * Lấy 1 tài khoản đang hoạt động cho tính năng. Kiểm tra lại tài khoản nếu số liệu cũ / vừa tới ngày đặt lại.
    * Không còn tài khoản nào → MuseError('no_account').
    */
-  async acquire(feature, label, log, exclude = null) {
+  async acquire(feature, label, log, exclude = null, prefer = null) {
     const say = log || (m => this.logger.log(m));
     const order = this.accounts
       .filter(a => a.enabled && !(exclude && exclude.has(a.id)))
-      .sort((a, b) => ((a.usage && a.usage.planUsed) ?? 50) - ((b.usage && b.usage.planUsed) ?? 50) || (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
+      // prefer: tài khoản cần dùng trước (VD tài khoản lúc trước bị Muse quá tải, nay quay lại)
+      .sort((a, b) => (prefer ? Number(prefer.has(b.id)) - Number(prefer.has(a.id)) : 0) || ((a.usage && a.usage.planUsed) ?? 50) - ((b.usage && b.usage.planUsed) ?? 50) || (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
     for (const acc of order) {
       const u = this.usable(acc);
       if (!u.ok && !u.recheck) continue;

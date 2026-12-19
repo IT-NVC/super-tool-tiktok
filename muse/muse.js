@@ -440,6 +440,7 @@ class MuseSession {
     const page = this.page;
     const marker = fileBase;
     this.lastReply = '';
+    this.lastGen = { kind, marker, outDir, fileBase }; // để awaitLate() soi tiếp khung chat khi Muse báo quá tải
 
     if (images.length) {
       log(`Đính ${images.length} ảnh tham chiếu`);
@@ -478,7 +479,7 @@ class MuseSession {
       // Toast / banner báo hết lượt hoặc không hỗ trợ vùng: dừng ngay
       for (const n of notices || []) {
         const k = classifyReply(n);
-        if (k === 'limit' || k === 'region') {
+        if (k === 'limit' || k === 'region' || k === 'overload') {
           log(`Muse thông báo: ${n.slice(0, 300)}`);
           throw new MuseError(k, `Muse không tạo ${what}: ${n.slice(0, 300)}`);
         }
@@ -503,10 +504,12 @@ class MuseSession {
         }
       }
       // Muse đã trả lời xong (chữ đứng yên ~9 giây) mà là lời từ chối → báo lỗi ngay, không chờ hết giờ.
+      // Riêng câu báo quá tải: không đợi hết "busy" — dòng trạng thái "Đang tạo video" cũ có thể còn nằm trong
+      // khung chat sau tin nhắn, khiến tool ngồi chờ tới hết giờ dù Muse đã báo quá tải.
       const r = clean(lastReply);
-      if (stable >= 3 && r && !busy) {
+      if (stable >= 3 && r) {
         const k = classifyReply(r);
-        if (k) {
+        if (k && (!busy || k === 'overload')) {
           log(`Muse trả lời: ${r.slice(0, 1000)}`);
           throw new MuseError(k, `Muse không tạo ${what}: ${r.slice(0, 300)}`);
         }
@@ -522,7 +525,43 @@ class MuseSession {
       e.timeout = true;
       throw e;
     }
+    return this.saveFound(found, openedWrap, { kind, outDir, fileBase });
+  }
 
+  /**
+   * Sau khi Muse báo quá tải: chờ ms mili-giây nhưng vẫn soi khung chat (sau tin nhắn vừa gửi). Muse có thể tự thử
+   * lại ngầm rồi gửi video → tải luôn video đó để khỏi gửi lại prompt (tránh tạo trùng). Trả về { file, size } hoặc null.
+   */
+  async awaitLate(ms, isCancelled = () => false, log = () => {}) {
+    const g = this.lastGen;
+    const end = Date.now() + ms;
+    let lastWrapClick = 0;
+    while (Date.now() < end) {
+      await new Promise((r) => setTimeout(r, Math.min(3000, Math.max(0, end - Date.now()))));
+      if (isCancelled()) return null;
+      if (!g || !this.page || this.page.isClosed()) continue;
+      const { videos, images, hasVideoWrap } = await this.videosAfterMarker(g.marker).catch(() => ({ videos: [], images: [] }));
+      const media = g.kind === 'image' ? images : videos;
+      if (media.length) {
+        log('Muse đã gửi video sau khi báo quá tải');
+        return this.saveFound(media[media.length - 1], false, g);
+      }
+      if (g.kind === 'video' && hasVideoWrap && Date.now() - lastWrapClick > 20000) {
+        lastWrapClick = Date.now();
+        const src = await this.openWrappedVideo(g.marker).catch(() => null);
+        if (src) {
+          log('Muse đã gửi video sau khi báo quá tải');
+          return this.saveFound(src, true, g);
+        }
+      }
+    }
+    return null;
+  }
+
+  // Tải blob video/ảnh trong trang về file.
+  async saveFound(found, openedWrap, { kind, outDir, fileBase }) {
+    const what = kind === 'image' ? 'ảnh' : 'video';
+    const page = this.page;
     // Chờ blob tải xong rồi lấy dữ liệu file.
     await page.waitForTimeout(1500);
     let data;
