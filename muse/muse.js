@@ -29,16 +29,27 @@ const USER_AGENT = `Mozilla/5.0 (${
 
 let browser = null;
 let browserHeadless = null;
+let launching = null; // đang mở trình duyệt: nhiều tài khoản mở phiên cùng lúc chỉ mở 1 trình duyệt
 
 async function getBrowser(headless) {
+  while (launching) await launching.catch(() => {});
   if (browser && browserHeadless === headless && browser.isConnected()) return browser;
-  if (browser) await browser.close().catch(() => {});
-  browser = await chromium.launch({
-    headless,
-    args: ['--disable-blink-features=AutomationControlled'],
-  });
-  browserHeadless = headless;
-  return browser;
+  launching = (async () => {
+    if (browser) await browser.close().catch(() => {});
+    browser = null;
+    const b = await chromium.launch({
+      headless,
+      args: ['--disable-blink-features=AutomationControlled'],
+    });
+    browser = b;
+    browserHeadless = headless;
+    return b;
+  })();
+  try {
+    return await launching;
+  } finally {
+    launching = null;
+  }
 }
 
 // Nhận cookie dạng JSON (Cookie-Editor / EditThisCookie export) hoặc chuỗi "a=b; c=d".

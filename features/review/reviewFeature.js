@@ -220,9 +220,9 @@ class ReviewFeature extends StepFeature {
   startBatch() {
     this.validateStart();
     this.lockVideoChoice();
-    this.log(`🚀 BẮT ĐẦU VIDEO REVIEW — chạy gối đầu: mỗi bước 1 sản phẩm; ảnh bằng Google Flow, video bằng ${this.videoDescription()}, ${this.sceneSeconds()} giây/cảnh.`);
+    this.log(`🚀 BẮT ĐẦU VIDEO REVIEW — ảnh bằng Google Flow, video bằng ${this.videoDescription()}, ${this.sceneSeconds()} giây/cảnh; ${this.pipelineDescription()}.`);
     this.start(async runId => {
-      await this.runPipeline((p, rid) => this.runProduct(p, rid), this.getSettings().pipeline_ahead ?? 2);
+      await this.runPipeline((p, rid) => this.runProduct(p, rid), this.pipelineAhead());
       this.finishSummary(runId);
     });
   }
@@ -443,6 +443,7 @@ class ReviewFeature extends StepFeature {
       sceneTimeoutMs: (Number(this.getSettings().muse_scene_timeout_min) || 20) * 60000,
       log: m => this.log(`[B3] ${m}`, dir),
       onAccount: acc => { product.museAccount = acc.name; this.emitProduct(product); },
+      onWaiting: w => { product.museWaiting = w; this.emitProduct(product); },
       validate: async (file, scene) => {
         const d = await this.videoStitcher.getDuration(file);
         if (d > P.MAX_SCENE_SECONDS) throw new MuseError('bad_video', `Muse trả về video dài ${Math.round(d)}s cho ${scene.name} (video ghép nhiều cảnh, không phải video cảnh)`);

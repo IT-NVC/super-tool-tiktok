@@ -113,11 +113,13 @@ function renderFeatureState(name) {
   const f = state.features[name];
   if (!f) return;
   const el = $(`#${name}-state`);
-  const txt = f.running ? (f.paused ? 'Tạm dừng' : 'Đang chạy') : 'Đang nghỉ';
+  const txt = f.running ? (f.stopping ? 'Đang dừng…' : f.paused ? 'Tạm dừng' : 'Đang chạy') : 'Đang nghỉ';
   el.textContent = txt;
-  el.className = `state ${f.running ? (f.paused ? 'paused' : 'running') : ''}`;
-  $(`#dot-${name}`).className = `run-dot ${f.running ? (f.paused ? 'paused' : 'running') : ''}`;
-  $(`#${name}-banner`).innerHTML = !f.running && f.stopReason ? `<div class="banner">⛔ Đã dừng vì lỗi tạo video: ${esc(f.stopReason)}</div>` : '';
+  el.className = `state ${f.running ? (f.paused || f.stopping ? 'paused' : 'running') : ''}`;
+  $(`#dot-${name}`).className = `run-dot ${f.running ? (f.paused || f.stopping ? 'paused' : 'running') : ''}`;
+  $(`#${name}-banner`).innerHTML = f.running && f.stopping
+    ? `<div class="banner">⏳ Sắp dừng vì lỗi tạo video: ${esc(f.stopping)}\nĐang chờ các sản phẩm khác tạo xong cảnh video đang dở (giữ video, không mất lượt Muse); không bắt đầu việc mới. Bấm Dừng để dừng ngay.</div>`
+    : !f.running && f.stopReason ? `<div class="banner">⛔ Đã dừng vì lỗi tạo video: ${esc(f.stopReason)}</div>` : '';
   const page = $(`#page-${name}`);
   page.querySelector('[data-act=start]').disabled = !!f.running;
   page.querySelector('[data-act=pause]').disabled = !f.running || f.paused;
@@ -162,6 +164,7 @@ function statusText(f, p) {
   const step = (f.steps || []).find(s => p.status && p.status.includes(s.key));
   if (!step) return p.status || '';
   if (/^WAITING_/.test(p.status)) return `Chờ lượt ${step.label}`;
+  if (/_RUNNING$/.test(p.status) && p.museWaiting) return `${step.label}: chờ tài khoản Muse rảnh…`;
   if (/_RUNNING$/.test(p.status)) return `${step.label}…`;
   if (/_DONE$/.test(p.status)) return `Xong ${step.label}`;
   return p.status;
@@ -430,7 +433,7 @@ $('#acc-check-all').addEventListener('click', run(() => api('POST', '/api/accoun
 // ---------------------------------------------------------------------------------------------------------------------
 const SETTINGS_SCHEMA = [
   { title: 'Chung', fields: [
-    ['pipeline_ahead', 'Số sản phẩm gối đầu', 'number', 'Bao nhiêu sản phẩm được làm trước bước sau (0 = tuần tự hẳn). Mỗi bước vẫn chỉ 1 sản phẩm một lúc.'],
+    ['pipeline_ahead', 'Số sản phẩm gối đầu (0–9)', 'number', 'Bao nhiêu sản phẩm được làm trước (0 = tuần tự hẳn): mỗi tính năng làm cùng lúc tối đa (số này + 1) sản phẩm. ChatGPT / tạo ảnh vẫn mỗi bước 1 sản phẩm một lúc. Video Muse: các sản phẩm tạo video CÙNG LÚC, mỗi sản phẩm 1 tài khoản Muse riêng; hết tài khoản rảnh thì sản phẩm sau chờ. Video Google Flow vẫn 1 sản phẩm một lúc.'],
     ['muse_scene_timeout_min', 'Thời gian chờ 1 video Muse (phút)', 'number'],
     ['muse_network', 'Mạng cho Muse', 'select:proxy=Proxy có sẵn (riêng từng tài khoản / proxy chung)|vpn=VPN ngoài (ExpressVPN, NordVPN… bật trên máy)', 'VPN ngoài: tool bỏ qua mọi proxy, Muse đi qua mạng của máy.'],
     ['muse_countries', 'Quốc gia cho phép (mã 2 chữ, vd US, JP; trống = không kiểm tra)', 'text', 'Trước mỗi video tool xem Muse ra Internet từ nước nào; khác danh sách (VPN chưa bật/rớt, proxy sai nước) thì không gửi cho Muse.'],

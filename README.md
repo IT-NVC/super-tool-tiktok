@@ -11,8 +11,12 @@ hoặc bằng **Google Flow (Veo)** như tool cũ: chọn riêng cho từng tín
 - ChatGPT và Google Flow chạy qua Chrome Extension **Super Tool TikTok Bridge**, mỗi job một cửa sổ riêng không chiếm focus (chạy nền).
 - Video Muse do server tạo trực tiếp trên muse.ai bằng Playwright (ẩn), mỗi sản phẩm một tài khoản Muse.
   Video Google Flow chạy qua extension như tool cũ.
-- **Chạy được cả 2 tính năng cùng lúc.** Trong mỗi tính năng: mỗi bước chỉ 1 sản phẩm một lúc, các sản phẩm **gối đầu** nhau
-  (sản phẩm sau viết content/làm ảnh trong lúc sản phẩm trước đang làm video). `Cài đặt → Số sản phẩm gối đầu = 0` để chạy tuần tự hẳn.
+- **Chạy được cả 2 tính năng cùng lúc.** Trong mỗi tính năng các sản phẩm **gối đầu** nhau (sản phẩm sau viết content/làm ảnh
+  trong lúc sản phẩm trước đang làm video). `Cài đặt → Số sản phẩm gối đầu` = N → làm cùng lúc tối đa N + 1 sản phẩm (N từ 0 đến 9;
+  0 = tuần tự hẳn). Các bước ChatGPT / tạo ảnh / ghép: mỗi bước 1 sản phẩm một lúc.
+- **Video Muse chạy song song:** mọi sản phẩm gối đầu tới bước video đều tạo video **cùng lúc**, mỗi sản phẩm 1 tài khoản Muse
+  riêng (3 cảnh của 1 sản phẩm làm trên cùng tài khoản đó). Nhiều sản phẩm hơn số tài khoản rảnh → sản phẩm sau **chờ**, có tài
+  khoản được trả là lấy ngay (chờ trước được trước); thẻ sản phẩm hiện *chờ tài khoản Muse rảnh*. Video Google Flow vẫn 1 sản phẩm một lúc.
 - Mỗi sản phẩm hiện các bước + % tiến trình; làm dở thì chạy lại tiếp từ bước dang dở (kết quả lưu trên đĩa).
 
 ## Cài đặt lần đầu
@@ -56,7 +60,8 @@ Tab **Tài khoản Muse**:
 - Trước khi làm video tool kiểm tra tài khoản còn vào được Muse; tài khoản bị đăng xuất → chuyển tài khoản khác và báo lỗi tài khoản đó.
 - **Tái sử dụng**: tài khoản hết hạn mức tuần bị tạm khoá tới ngày đặt lại; cứ 20 phút tool kiểm tra, tới ngày thì tự kiểm tra lại và dùng tiếp.
   Tài khoản bị "không hỗ trợ quốc gia" khoá tới khi bạn bấm **Bỏ khoá**. Cookie hết hạn → **Đăng nhập lại**.
-- Video Sale và Video Review chạy cùng lúc luôn dùng 2 tài khoản khác nhau.
+- Mỗi tài khoản chỉ làm cho 1 sản phẩm một lúc: các sản phẩm đang tạo video cùng lúc (gối đầu, cả Video Sale lẫn Video Review)
+  luôn dùng các tài khoản khác nhau. Thẻ tài khoản đang bận hiện đang làm cho sản phẩm nào.
 
 ### Mạng cho Muse: VPN ngoài hoặc proxy có sẵn
 
@@ -106,8 +111,11 @@ Cài đặt → **Prompt tạo ảnh nhân vật**: tạo nhiều prompt, mỗi 
 **Muse AI — tự đổi tài khoản:** tài khoản đang dùng bị lỗi (hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, proxy lỗi,
 Muse từ chối, quá thời gian, video hỏng…) → ghi lỗi vào lịch sử tài khoản đó (khoá nếu hết lượt / sai quốc gia / cookie hỏng)
 rồi **chuyển sang tài khoản tiếp theo** làm tiếp các cảnh còn thiếu (cảnh đã xong được giữ). Mỗi tài khoản chỉ thử 1 lần cho
-mỗi sản phẩm. Tài khoản còn lại đang bận cho tính năng kia → chờ nó rảnh. Chỉ khi **đã thử hết tài khoản dùng được** mới dừng
-tính năng, kèm danh sách lỗi của từng tài khoản. Riêng chế độ VPN ngoài mà VPN rớt / sai nước → dừng ngay (mọi tài khoản chung mạng).
+mỗi sản phẩm. Tài khoản còn lại đang bận cho sản phẩm khác → chờ nó rảnh. Chỉ khi **đã thử hết tài khoản dùng được** mới dừng
+tính năng, kèm danh sách lỗi của từng tài khoản. Riêng chế độ VPN ngoài mà VPN rớt / sai nước → dừng (mọi tài khoản chung mạng).
+
+**Dừng khi đang có sản phẩm khác tạo video:** tính năng chuyển sang *Đang dừng…* — không bắt đầu sản phẩm / bước / cảnh mới,
+các sản phẩm đang tạo video làm xong **cảnh đang dở** (video được lưu, không mất lượt Muse) rồi mới dừng hẳn. Muốn dừng ngay: bấm **Dừng**.
 
 **Google Flow:** lỗi ở bước video (vi phạm chính sách, quá tải, không lấy được video…) → không thử lại, dừng tính năng đó.
 
@@ -128,7 +136,7 @@ Cài đặt: `config/settings.json` (sửa trong tab **Cài đặt**). Nhật k�
 
 ```
 server.js                 HTTP + WebSocket (extension, dashboard), API
-core/                     featureRunner (gối đầu, dừng/tạm dừng), stepFeature (bước + %), extensionBridge (ACK/đánh thức), logger, notify
+core/                     featureRunner (gối đầu, stage song song, dừng/tạm dừng/dừng khi xong việc dở), stepFeature (bước + %), extensionBridge (ACK/đánh thức), logger, notify
   videoEngines.js         CÔNG CỤ tạo video dùng chung (Muse AI, Google Flow) + điều kiện chạy của từng công cụ
   videoChoice.js          LÕI chọn công cụ tạo video cho mọi tính năng (đọc cài đặt, khoá theo lượt, kiểm tra, dừng khi lỗi, mô tả cho giao diện)
   flowVideoOptions.js     lựa chọn "Google Flow" dùng chung (model, chế độ, độ phân giải, độ dài)
@@ -148,6 +156,8 @@ tests/                    npm test
 **Thêm 1 công cụ tạo video mới** (ví dụ Kling):
 1. `core/videoEngines.js`: `registerEngine({ id: 'kling', label: 'Kling', needs: ['extension'], clipSeconds: 5 })`.
    `needs` là điều kiện kiểm tra khi bấm Chạy (`museAccount`, `extension`; thêm điều kiện mới ở `NEED_CHECKS`).
+   `parallel: true` nếu công cụ tự giới hạn được số việc cùng lúc (như Muse: mỗi sản phẩm 1 tài khoản) → bước video của các
+   sản phẩm gối đầu chạy cùng lúc; mặc định `false` = mỗi lúc 1 sản phẩm tạo video.
 2. Trong tính năng muốn dùng: thêm 1 mục vào `VIDEO_OPTIONS`:
    `{ id: 'kling', engine: 'kling', label: 'Kling', hint: '5 giây/cảnh', model: { key, listKey, defaults }, settings: [...], run(product, runId) {...} }`.
    `settings` là các cài đặt riêng của công cụ (ô chọn / ô số, có thể chỉ hiện với 1 số model qua `showIf`): giao diện tự vẽ, server tự kiểm tra.

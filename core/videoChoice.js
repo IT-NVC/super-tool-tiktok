@@ -45,6 +45,8 @@ const videoChoice = {
   videoEngine() { return getEngine(this.videoOption().engine); },
   usesEngine(id) { return this.videoOption().engine === id; },
   usesMuse() { return this.usesEngine('muse'); },
+  /** Bước video của nhiều sản phẩm chạy cùng lúc được không (Muse: mỗi sản phẩm 1 tài khoản riêng). */
+  videoParallel() { return !!this.videoEngine().parallel; },
 
   videoClipSeconds() {
     const opt = this.videoOption();

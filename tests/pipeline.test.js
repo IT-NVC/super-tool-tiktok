@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { FeatureRunner } = require('../core/featureRunner');
+const { FeatureRunner, pipelineWorkers } = require('../core/featureRunner');
 
 const quiet = { log() {}, warn() {}, error() {}, success() {} };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -52,4 +52,64 @@ test('stop(): bỏ các sản phẩm còn lại', async () => {
   await sleep(200);
   assert.deepStrictEqual(done, [1, 2]);
   assert.strictEqual(r.stopReason, 'lỗi video');
+});
+
+test('stage song song (video Muse): mọi sản phẩm gối đầu cùng ở stage; stage thường vẫn 1 sản phẩm một lúc', async () => {
+  const r = new FeatureRunner('t', quiet);
+  r.queue = [1, 2, 3, 4].map(id => ({ id, status: 'PENDING' }));
+  const active = { a: 0, v: 0 };
+  const max = { a: 0, v: 0 };
+  const stage = (name, ms, parallel) => r.withStage(name, async () => {
+    active[name]++;
+    max[name] = Math.max(max[name], active[name]);
+    await sleep(ms);
+    active[name]--;
+  }, { parallel });
+  await r.start(async () => {
+    await r.runPipeline(async p => { await stage('a', 5, false); await stage('v', 60, true); p.status = 'COMPLETED'; }, 2);
+  });
+  while (r.isRunning) await sleep(10);
+  assert.strictEqual(max.a, 1);
+  assert.strictEqual(max.v, 3, '3 sản phẩm (1 + 2 gối đầu) cùng ở stage video');
+  assert.ok(r.queue.every(p => p.status === 'COMPLETED'));
+});
+
+test('stopWhenIdle: chờ sản phẩm đang ở stage làm xong rồi mới dừng; không có ai thì dừng ngay', async () => {
+  const r = new FeatureRunner('t', quiet);
+  r.queue = [1, 2, 3].map(id => ({ id, status: 'PENDING' }));
+  const done = [];
+  let finishedAfter = null;
+  r.on('finished', () => { finishedAfter = [...done]; });
+  r.start(async () => {
+    await r.runPipeline(async (p, runId) => {
+      try {
+        await r.withStage('v', async () => {
+          if (p.id === 2) { await sleep(10); throw new Error('lỗi video'); }
+          await sleep(60);
+          done.push(p.id);
+        }, { parallel: true });
+      } catch (e) {
+        if (!e.stopped) r.stopWhenIdle('lỗi video', 'v');
+      }
+    }, 1);
+  });
+  while (r.isRunning) await sleep(10);
+  assert.deepStrictEqual(finishedAfter, [1], 'dừng hẳn sau khi sản phẩm 1 làm xong');
+  assert.strictEqual(r.stopReason, 'lỗi video');
+  assert.ok(!done.includes(3), 'không bắt đầu sản phẩm 3');
+
+  const r2 = new FeatureRunner('t', quiet);
+  r2.start(() => sleep(50));
+  r2.stopWhenIdle('lỗi', 'v');
+  assert.strictEqual(r2.isRunning, false, 'không ai đang ở stage → dừng ngay');
+  assert.strictEqual(r2.stopReason, 'lỗi');
+});
+
+test('pipelineWorkers: số sản phẩm làm cùng lúc = gối đầu + 1, tối đa 10', () => {
+  assert.strictEqual(pipelineWorkers(0), 1);
+  assert.strictEqual(pipelineWorkers(2), 3);
+  assert.strictEqual(pipelineWorkers('4'), 5);
+  assert.strictEqual(pipelineWorkers(50), 10);
+  assert.strictEqual(pipelineWorkers(-3), 1);
+  assert.strictEqual(pipelineWorkers('abc'), 3);
 });

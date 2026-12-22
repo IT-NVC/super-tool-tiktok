@@ -4,7 +4,9 @@
 // - Theo dõi hạn mức tuần: % đã dùng, ngày Muse đặt lại hạn mức (resetAt), số video đã tạo trong tuần.
 // - Tái sử dụng: tài khoản hết hạn mức / bị giới hạn được khoá tới ngày đặt lại, qua ngày đó tool tự kiểm tra lại và
 //   đưa về "Sẵn sàng". Tài khoản bị "không hỗ trợ quốc gia" khoá cho tới khi người dùng tự mở khoá.
-// - Cấp phát: mỗi tài khoản chỉ làm 1 việc một lúc. Video Sale và Video Review chạy cùng lúc sẽ nhận 2 tài khoản khác nhau.
+// - Cấp phát: mỗi tài khoản chỉ làm 1 việc một lúc. Mọi sản phẩm đang tạo video cùng lúc (gối đầu trong 1 tính năng,
+//   hoặc Video Sale + Video Review) nhận các tài khoản khác nhau. Trả tài khoản → phát sự kiện 'freed' để sản phẩm đang
+//   chờ tài khoản lấy ngay.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -70,6 +72,8 @@ class MuseAccountPool extends EventEmitter {
     this.sessions = new Map(); // accountId -> MuseSession
     this.leases = new Map(); // accountId -> { feature, label, since }
     this.checking = new Set();
+    // Mỗi sản phẩm đang chờ tài khoản rảnh nghe 'freed' (tối đa 10 sản phẩm gối đầu × 2 tính năng)
+    this.setMaxListeners(100);
     this.loginBusy = false;
     this.browserOpen = new Set();
     for (const a of this.accounts) if (a.status === 'checking') a.status = a.usage ? 'ok' : 'new';
@@ -100,7 +104,7 @@ class MuseAccountPool extends EventEmitter {
   usable(acc, now = Date.now()) {
     if (!acc.enabled) return { ok: false, reason: 'Đang tắt' };
     const lease = this.leases.get(acc.id);
-    if (lease) return { ok: false, busy: true, reason: `Đang tạo video cho ${lease.feature === 'sale' ? 'Video Sale' : 'Video Review'}` };
+    if (lease) return { ok: false, busy: true, reason: `Đang tạo video cho ${this.describeLease(acc.id)}` };
     if (this.checking.has(acc.id)) return { ok: false, busy: true, reason: 'Đang kiểm tra' };
     if (acc.status === 'invalid') return { ok: false, reason: 'Cookie lỗi — cần đăng nhập lại' };
     if (acc.status === 'proxy') {
@@ -162,9 +166,17 @@ class MuseAccountPool extends EventEmitter {
     return this.accounts.some(a => { const u = this.usable(a); return u.ok || u.recheck || (u.busy && a.enabled); });
   }
 
-  /** Tài khoản chưa thử nhưng đang bận làm cho tính năng khác (có thể chờ nó rảnh). */
+  /** Tài khoản chưa thử nhưng đang bận (sản phẩm khác đang dùng, hoặc đang kiểm tra): có thể chờ nó rảnh. */
   busyAccounts(exclude = null) {
-    return this.accounts.filter(a => a.enabled && this.leases.has(a.id) && !(exclude && exclude.has(a.id)));
+    return this.accounts.filter(a => a.enabled && (this.leases.has(a.id) || this.checking.has(a.id)) && !(exclude && exclude.has(a.id)));
+  }
+
+  /** Tài khoản đang làm cho ai, vd "Video Sale: Sản phẩm 2" ('' nếu đang rảnh). */
+  describeLease(id) {
+    const lease = this.leases.get(id);
+    if (!lease) return this.checking.has(id) ? 'đang kiểm tra' : '';
+    const feature = lease.feature === 'sale' ? 'Video Sale' : lease.feature === 'review' ? 'Video Review' : lease.feature;
+    return lease.label ? `${feature}: ${lease.label}` : feature;
   }
 
   describeUnavailable(tried = null) {
@@ -437,6 +449,7 @@ class MuseAccountPool extends EventEmitter {
       this.checking.delete(acc.id);
       this.alertIfDown(acc);
       this.save();
+      if (!this.leases.has(acc.id)) this.emit('freed', acc.id); // kiểm tra xong (không ai giữ): có thể đã dùng được
     }
   }
 
@@ -512,8 +525,9 @@ class MuseAccountPool extends EventEmitter {
     for (const acc of order) {
       const u = this.usable(acc);
       if (!u.ok && !u.recheck) continue;
-      // Giữ chỗ ngay (trước khi await) để tính năng kia không lấy trùng
-      this.leases.set(acc.id, { feature, label, since: Date.now() });
+      // Giữ chỗ ngay (trước khi await) để sản phẩm khác / tính năng kia không lấy trùng
+      const mine = { feature, label, since: Date.now() };
+      this.leases.set(acc.id, mine);
       this.emit('changed');
       try {
         if (u.recheck || u.stale) {
@@ -531,7 +545,13 @@ class MuseAccountPool extends EventEmitter {
         return {
           account: acc,
           session: this.session(acc),
-          release: () => { this.leases.delete(acc.id); this.emit('changed'); }
+          release: () => {
+            // Chỉ trả đúng lượt giữ của mình (trả 2 lần không gỡ nhầm lượt của sản phẩm khác vừa lấy tài khoản này)
+            if (this.leases.get(acc.id) !== mine) return;
+            this.leases.delete(acc.id);
+            this.emit('changed');
+            this.emit('freed', acc.id); // sản phẩm đang chờ tài khoản rảnh lấy ngay
+          }
         };
       } catch (e) {
         this.leases.delete(acc.id);

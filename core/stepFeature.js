@@ -2,8 +2,9 @@
 // Mỗi sản phẩm có product.steps = { <key>: pending|waiting|running|done|skipped|failed } và product.progress (0-100).
 // Lớp con khai báo: STEPS [{ key, label, tool, start, done }], STEP_STAGE { key: stage }, isStepDone(product, key),
 // saveState(), onRetry(product, key).
-// Bước video: VIDEO_STEP + VIDEO_OPTIONS (chọn công cụ tạo video, phần lõi ở core/videoChoice.js).
-const { FeatureRunner, StopError } = require('./featureRunner');
+// Bước video: VIDEO_STEP + VIDEO_OPTIONS (chọn công cụ tạo video, phần lõi ở core/videoChoice.js). Công cụ chạy song song
+// được (Muse): bước video của các sản phẩm gối đầu chạy cùng lúc, mỗi sản phẩm 1 tài khoản riêng.
+const { FeatureRunner, StopError, pipelineWorkers } = require('./featureRunner');
 const { withVideoChoice } = require('./videoChoice');
 const { withImagePromptLibrary } = require('./imagePromptLibrary');
 
@@ -31,6 +32,32 @@ class StepFeature extends FeatureRunner {
     }
     this.emitProduct(product);
     this.saveState();
+  }
+
+  /** Bước video bằng công cụ chạy song song được (Muse): không chờ lượt, nhiều sản phẩm cùng tạo video. */
+  isParallelStep(key) {
+    return !!this.VIDEO_STEP && key === this.VIDEO_STEP && this.videoParallel();
+  }
+
+  /** Số sản phẩm gối đầu (cài đặt chung pipeline_ahead). */
+  pipelineAhead() {
+    const s = (this.getSettings && this.getSettings()) || {};
+    return s.pipeline_ahead ?? 2;
+  }
+
+  /** Mô tả cách chạy cho log lúc bấm Chạy. */
+  pipelineDescription() {
+    const n = pipelineWorkers(this.pipelineAhead());
+    if (n === 1) return 'chạy tuần tự từng sản phẩm';
+    let video = 'video mỗi lúc 1 sản phẩm';
+    if (this.videoParallel()) {
+      video = `video Muse tối đa ${n} sản phẩm cùng lúc, mỗi sản phẩm 1 tài khoản riêng`;
+      const enabled = this.pool && this.pool.summary ? this.pool.summary().enabled : null;
+      video += enabled !== null && enabled < n
+        ? ` (đang bật ${enabled} tài khoản Muse: sản phẩm thứ ${enabled + 1} trở đi chờ tài khoản rảnh)`
+        : ' (thiếu tài khoản rảnh thì sản phẩm sau chờ)';
+    }
+    return `chạy gối đầu ${n} sản phẩm: ChatGPT / ảnh mỗi bước 1 sản phẩm một lúc, ${video}`;
   }
 
   /** 1 bước: bỏ qua nếu đã có trên đĩa; chờ tới lượt trên stage (gối đầu); thử lại nếu lỗi (trừ bước video Muse). */
@@ -65,15 +92,18 @@ class StepFeature extends FeatureRunner {
         }
       }
       throw lastErr;
-    });
+    }, { parallel: this.isParallelStep(key) });
   }
 
-  /** Lỗi / dừng của 1 sản phẩm. Lỗi tạo video (Muse hoặc Flow) → trả về và dừng cả chương trình (tính năng này). */
+  /**
+   * Lỗi / dừng của 1 sản phẩm. Lỗi tạo video (Muse hoặc Flow) → dừng cả chương trình (tính năng này); sản phẩm khác
+   * đang tạo video cùng lúc (Muse song song) được làm xong cảnh đang dở rồi mới dừng.
+   */
   handleProductError(product, err, runId) {
     if (err.stopped || !this.isCurrent(runId)) {
       if (product.status && !/_DONE$|COMPLETED/.test(product.status)) {
         product.status = 'STOPPED';
-        product.error = this.stopReason ? 'Dừng vì lỗi tạo video' : 'Đã dừng';
+        product.error = this.stopReason || this.stopping ? 'Dừng vì lỗi tạo video' : 'Đã dừng';
         if (product.currentStep && product.steps && product.steps[product.currentStep] !== 'done') product.steps[product.currentStep] = 'pending';
         this.emitProduct(product);
         this.saveState();
@@ -89,7 +119,7 @@ class StepFeature extends FeatureRunner {
     this.saveState();
     if (err.museKind || err.videoError) {
       this.notify(`${this.title} DỪNG: ${product.name}`, err.message);
-      this.stop(`"${product.name}": ${err.message}`);
+      this.stopWhenIdle(`"${product.name}": ${err.message}`, this.STEP_STAGE[this.VIDEO_STEP] || 'video');
     }
   }
 

@@ -2,7 +2,9 @@
 //
 // Chạy GỐI ĐẦU (lấy từ tool-ai-review): mỗi "stage" (chatgpt, images, video, stitch) chỉ xử lý 1 sản phẩm một lúc,
 // theo thứ tự sản phẩm tới. Các stage chạy cạnh nhau: trong lúc sản phẩm A đang tạo video trên Muse, sản phẩm B được
-// viết kịch bản và tạo ảnh sẵn. Không còn chế độ nhiều sản phẩm / nhiều cửa sổ song song: mỗi stage tuần tự 1 sản phẩm.
+// viết kịch bản và tạo ảnh sẵn.
+// Stage SONG SONG (withStage(..., { parallel: true }), dùng cho video Muse): không khoá 1 sản phẩm một lúc — mọi sản phẩm
+// đang gối đầu tới stage đó cùng làm; giới hạn thật nằm ở tài khoản (mỗi sản phẩm 1 tài khoản Muse riêng, thiếu thì chờ).
 //
 // Mỗi tính năng có runner riêng (khoá stage riêng), nên Video Sale và Video Review chạy cùng lúc được.
 const EventEmitter = require('events');
@@ -33,6 +35,10 @@ class FeatureRunner extends EventEmitter {
     this.locks = {};
     // Lý do dừng gần nhất (lỗi video Muse...) để giao diện hiện rõ
     this.stopReason = null;
+    // Sắp dừng vì lỗi ({ reason, stage }): không bắt đầu việc mới, chờ các sản phẩm đang ở stage đó làm xong rồi dừng
+    this.stopping = null;
+    // Số sản phẩm đang ở trong từng stage (của lượt chạy hiện tại)
+    this.active = {};
   }
 
   log(msg, dir) { this.logger.log(msg, dir); }
@@ -60,17 +66,30 @@ class FeatureRunner extends EventEmitter {
     return run;
   }
 
-  // Tới lượt sản phẩm trên stage (theo thứ tự tới). Đang tạm dừng thì không bắt đầu stage mới; đã dừng thì bỏ lượt.
-  withStage(stage, fn) {
+  /**
+   * Tới lượt sản phẩm trên stage (theo thứ tự tới). Đang tạm dừng thì không bắt đầu stage mới; đã dừng / sắp dừng thì
+   * bỏ lượt. parallel: không khoá 1 sản phẩm một lúc (nhiều sản phẩm cùng ở stage này).
+   */
+  withStage(stage, fn, { parallel = false } = {}) {
     const runId = this.runId;
-    return this.withLock(`stage_${stage}`, async () => {
+    const active = this.active; // của lượt này: lượt cũ kết thúc muộn không làm sai số đếm của lượt mới
+    const enter = async () => {
       this.checkRun(runId);
       while (this.isPaused) {
         await new Promise(r => setTimeout(r, 1000));
         this.checkRun(runId);
       }
-      return fn();
-    });
+      if (this.stopping) throw new StopError();
+      active[stage] = (active[stage] || 0) + 1;
+      try {
+        return await fn();
+      } finally {
+        active[stage]--;
+        // Đang chờ để dừng và sản phẩm cuối cùng đang làm dở ở stage đó đã xong → dừng hẳn
+        if (this.stopping && this.isCurrent(runId) && !(active[this.stopping.stage] > 0)) this.stop(this.stopping.reason);
+      }
+    };
+    return parallel ? enter() : this.withLock(`stage_${stage}`, enter);
   }
 
   /**
@@ -80,12 +99,12 @@ class FeatureRunner extends EventEmitter {
   async runPipeline(runProduct, ahead = 2) {
     const runId = this.runId;
     const queue = this.queue; // quét lại trong lúc chạy không làm đổi danh sách của lượt này
-    const workers = Math.max(1, 1 + Math.min(4, Math.max(0, ahead)));
+    const workers = pipelineWorkers(ahead);
     let next = 0;
     const worker = async () => {
-      while (this.isCurrent(runId)) {
+      while (this.isCurrent(runId) && !this.stopping) {
         while (this.isPaused && this.isCurrent(runId)) await new Promise(r => setTimeout(r, 1000));
-        if (!this.isCurrent(runId)) return;
+        if (!this.isCurrent(runId) || this.stopping) return;
         const i = next++;
         if (i >= queue.length) return;
         const product = queue[i];
@@ -101,6 +120,8 @@ class FeatureRunner extends EventEmitter {
     this.isRunning = true;
     this.isPaused = false;
     this.stopReason = null;
+    this.stopping = null;
+    this.active = {};
     const runId = ++this.runId;
     this.emit('status');
     try {
@@ -132,9 +153,29 @@ class FeatureRunner extends EventEmitter {
     this.log('▶ Tiếp tục.');
   }
 
+  /**
+   * Dừng khi các sản phẩm đang ở stage `stage` làm xong phần đang dở (vd video Muse đang tạo: không bỏ ngang, đỡ mất
+   * lượt Muse). Không sản phẩm nào đang ở stage đó → dừng ngay. Trong lúc chờ: không bắt đầu sản phẩm / bước mới.
+   */
+  stopWhenIdle(reason, stage) {
+    if (!this.isRunning || this.stopping) return;
+    const busy = this.active[stage] || 0;
+    if (!busy) {
+      this.stop(reason);
+      return;
+    }
+    this.stopping = { reason, stage };
+    this.emit('status');
+    this.error(`⛔ ${reason}`);
+    this.warn(`⏳ Sắp DỪNG: chờ ${busy} sản phẩm đang tạo video làm xong cảnh đang dở (giữ được video, không mất lượt), không bắt đầu việc mới.`);
+  }
+
   /** Dừng cả tính năng. reason: lỗi khiến chương trình phải dừng (vd lỗi tạo video Muse). */
   stop(reason = null) {
     if (!this.isRunning) return;
+    // Bấm Dừng trong lúc đang chờ để dừng vì lỗi: vẫn giữ lý do lỗi để giao diện hiện
+    if (!reason && this.stopping) reason = this.stopping.reason;
+    this.stopping = null;
     this.stopReason = reason;
     this.isRunning = false;
     this.isPaused = false;
@@ -150,8 +191,15 @@ class FeatureRunner extends EventEmitter {
   }
 
   status() {
-    return { running: this.isRunning, paused: this.isPaused, stopReason: this.stopReason };
+    return { running: this.isRunning, paused: this.isPaused, stopReason: this.stopReason, stopping: this.stopping ? this.stopping.reason : null };
   }
 }
 
-module.exports = { FeatureRunner, StopError };
+// Số sản phẩm làm cùng lúc từ cài đặt "Số sản phẩm gối đầu" (ahead): 1 sản phẩm + `ahead` sản phẩm làm trước.
+const MAX_AHEAD = 9;
+function pipelineWorkers(ahead) {
+  const n = Number(ahead);
+  return 1 + Math.min(MAX_AHEAD, Math.max(0, Number.isFinite(n) ? Math.floor(n) : 2));
+}
+
+module.exports = { FeatureRunner, StopError, pipelineWorkers, MAX_AHEAD };

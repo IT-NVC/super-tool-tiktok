@@ -12,11 +12,13 @@
 // needs: điều kiện để chạy, kiểm tra khi bấm Chạy:
 //   'museAccount' — cần ít nhất 1 tài khoản Muse dùng được (pool tài khoản)
 //   'extension'   — cần Chrome Extension đang kết nối
+// parallel: true → bước video của nhiều sản phẩm gối đầu chạy CÙNG LÚC (công cụ tự giới hạn, vd Muse: mỗi sản phẩm
+//   1 tài khoản riêng, hết tài khoản rảnh thì sản phẩm sau chờ). false (mặc định) → mỗi lúc 1 sản phẩm tạo video.
 const ENGINES = new Map();
 
 function registerEngine(def) {
   if (!def || !def.id || !def.label) throw new Error('Engine cần id và label.');
-  ENGINES.set(def.id, { needs: [], clipSeconds: null, ...def });
+  ENGINES.set(def.id, { needs: [], clipSeconds: null, parallel: false, ...def });
   return ENGINES.get(def.id);
 }
 
@@ -49,7 +51,7 @@ function checkNeeds(engine, ctx) {
   return null;
 }
 
-registerEngine({ id: 'muse', label: 'Muse AI', needs: ['museAccount'], clipSeconds: 10 });
+registerEngine({ id: 'muse', label: 'Muse AI', needs: ['museAccount'], clipSeconds: 10, parallel: true });
 registerEngine({ id: 'flow', label: 'Google Flow', needs: ['extension'], clipSeconds: 8 });
 
 module.exports = { registerEngine, getEngine, listEngines, checkNeeds, NEED_CHECKS };

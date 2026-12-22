@@ -6,6 +6,9 @@
 // Riêng VPN ngoài rớt / sai quốc gia: mọi tài khoản dùng chung mạng nên dừng ngay.
 // Muse báo quá tải: chờ 30s rồi gửi lại trên cùng tài khoản (tối đa 3 lần); vẫn quá tải → chuyển tài khoản tiếp theo
 // nhưng KHÔNG khoá tài khoản đó; khi các tài khoản khác hết lượt / lỗi hết thì quay lại dùng tài khoản đã quá tải.
+// Nhiều sản phẩm tạo video CÙNG LÚC (gối đầu, cả Video Sale lẫn Video Review): mỗi sản phẩm giữ 1 tài khoản riêng (pool
+// cấp phát, không bao giờ trùng); hết tài khoản rảnh → sản phẩm chờ tới khi có tài khoản được trả lại (chờ trước được
+// trước). Tính năng sắp dừng vì sản phẩm khác lỗi video → làm xong cảnh đang dở rồi thôi, không gửi cảnh mới.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -23,13 +26,15 @@ const { StopError } = require('../core/featureRunner');
  * @param {Array} o.scenes [{ index, name, message, attachments: [{ src, as }], target, ignoreTexts }]
  * @param {Function} o.validate async (file, scene) => void, ném MuseError('bad_video') nếu video không dùng được
  * @param {Function} o.onSaved (scene, file) => void
+ * @param {Function} o.onAccount (account) => void   bắt đầu dùng 1 tài khoản
+ * @param {Function} o.onWaiting (waiting: boolean) => void   bắt đầu / thôi chờ tài khoản rảnh
  * @param {Function} o.log
  * @param {number} o.sceneTimeoutMs
  */
 async function runMuseScenes(o) {
   const { runner, runId } = o;
   const alive = () => runner.isCurrent(runId);
-  if (!alive()) throw new StopError();
+  if (!alive() || runner.stopping) throw new StopError();
   const tried = new Set(); // tài khoản đã thử cho sản phẩm này
   const failures = []; // [{ account, scene, message }]
   const overloaded = new Set(); // tài khoản bỏ qua vì Muse quá tải (không phải lỗi tài khoản) → được dùng lại sau
@@ -79,44 +84,85 @@ const OVERLOAD_RETRIES = 3;
 const MAX_OVERLOAD_REUSE = 3;
 
 // Lấy tài khoản mở được khung chat Muse (và đúng quốc gia). Tài khoản lỗi ở bước này → ghi lỗi, đổi tài khoản khác.
+// Mọi tài khoản còn lại đang bận (sản phẩm khác / tính năng kia đang dùng) → chờ tới khi có tài khoản được trả lại.
 async function acquireWorking(o, tried, failures, prefer = null) {
   const { pool, runner, runId, label, log } = o;
   const alive = () => runner.isCurrent(runId);
+  // Còn được lấy tài khoản mới: tính năng chưa dừng và không đang chờ để dừng
+  const canStart = () => alive() && !runner.stopping;
   let waiting = false;
-  for (;;) {
-    let lease;
-    try {
-      lease = await pool.acquire(runner.feature, label, log, tried, prefer);
-    } catch (e) {
-      // Không còn tài khoản rảnh nhưng còn tài khoản chưa thử đang bận cho tính năng kia → chờ nó xong
-      const busy = e.museKind === 'no_account' && pool.busyAccounts ? pool.busyAccounts(tried) : [];
-      if (!busy.length) throw e;
-      if (!waiting) log(`⏳ Chờ tài khoản Muse ${busy.map(a => `"${a.name}"`).join(', ')} đang bận cho tính năng khác...`);
-      waiting = true;
-      await waitFor(o.busyPollMs || 15000, alive);
-      if (!alive()) throw new StopError();
-      continue;
-    }
-    waiting = false;
-    try {
-      await lease.session.reload(); // khung chat mới cho sản phẩm này
-      await pool.verifyNetwork(lease.account, lease.session, log); // VPN / proxy đúng quốc gia
-      return lease;
-    } catch (err) {
-      lease.release();
-      if (!alive() || err.stopped || err.museKind === 'stopped') throw new StopError();
-      const e = err.museKind ? err : new MuseError(isProxyError(err) ? 'proxy' : 'other', err.message);
-      // VPN ngoài: mọi tài khoản dùng chung mạng của máy → đổi tài khoản không giúp gì, dừng và báo lỗi
-      if (e.museKind === 'network' && pool.networkMode() === 'vpn') {
-        e.message = `${KIND_LABEL.network} (tài khoản "${lease.account.name}"): ${e.message}`;
-        throw e;
+  const setWaiting = w => {
+    if (waiting === w) return;
+    waiting = w;
+    if (o.onWaiting) o.onWaiting(w);
+  };
+  try {
+    for (;;) {
+      // Tạm dừng: không lấy tài khoản mới (không gửi việc mới cho Muse) tới khi bấm Tiếp tục
+      while (runner.isPaused && canStart()) await waitFor(1000, () => runner.isPaused && canStart());
+      if (!canStart()) throw new StopError();
+      let lease;
+      try {
+        lease = await pool.acquire(runner.feature, label, log, tried, prefer);
+      } catch (e) {
+        // Không còn tài khoản rảnh nhưng còn tài khoản chưa thử đang bận → chờ nó được trả lại
+        const busy = e.museKind === 'no_account' && pool.busyAccounts ? pool.busyAccounts(tried) : [];
+        if (!busy.length) throw e;
+        if (!waiting) log(`⏳ Hết tài khoản Muse rảnh — chờ tài khoản đang bận: ${busy.map(a => busyName(pool, a)).join(', ')}...`);
+        setWaiting(true);
+        await waitForAccount(pool, o.busyPollMs || 15000, canStart);
+        continue;
       }
-      tried.add(lease.account.id);
-      await pool.recordFailure(lease.account, e, { feature: runner.feature, product: label });
-      failures.push({ account: lease.account.name, message: `${KIND_LABEL[e.museKind] || KIND_LABEL.other}: ${e.message}` });
-      log(`❌ Tài khoản Muse "${lease.account.name}" không vào được Muse: ${e.message}. ↷ Chuyển sang tài khoản tiếp theo...`);
+      if (!canStart()) {
+        lease.release();
+        throw new StopError();
+      }
+      if (waiting) log(`✓ Đã có tài khoản Muse rảnh: "${lease.account.name}"`);
+      setWaiting(false);
+      try {
+        await lease.session.reload(); // khung chat mới cho sản phẩm này
+        await pool.verifyNetwork(lease.account, lease.session, log); // VPN / proxy đúng quốc gia
+        return lease;
+      } catch (err) {
+        lease.release();
+        if (!alive() || err.stopped || err.museKind === 'stopped') throw new StopError();
+        const e = err.museKind ? err : new MuseError(isProxyError(err) ? 'proxy' : 'other', err.message);
+        // VPN ngoài: mọi tài khoản dùng chung mạng của máy → đổi tài khoản không giúp gì, dừng và báo lỗi
+        if (e.museKind === 'network' && pool.networkMode() === 'vpn') {
+          e.message = `${KIND_LABEL.network} (tài khoản "${lease.account.name}"): ${e.message}`;
+          throw e;
+        }
+        tried.add(lease.account.id);
+        await pool.recordFailure(lease.account, e, { feature: runner.feature, product: label });
+        failures.push({ account: lease.account.name, message: `${KIND_LABEL[e.museKind] || KIND_LABEL.other}: ${e.message}` });
+        log(`❌ Tài khoản Muse "${lease.account.name}" không vào được Muse: ${e.message}. ↷ Chuyển sang tài khoản tiếp theo...`);
+      }
     }
+  } finally {
+    setWaiting(false);
   }
+}
+
+// "acc 1" (Video Sale: Sản phẩm 2)
+function busyName(pool, acc) {
+  const who = pool.describeLease ? pool.describeLease(acc.id) : '';
+  return `"${acc.name}"${who ? ` (${who})` : ''}`;
+}
+
+// Chờ tới khi pool trả lại 1 tài khoản (sự kiện 'freed'), hoặc hết ms (thử lại định kỳ: tài khoản có thể tự hết khoá),
+// hoặc thôi chờ (tính năng dừng). Nhiều sản phẩm cùng chờ: ai chờ trước được đánh thức trước, lấy tài khoản trước.
+function waitForAccount(pool, ms, keepWaiting) {
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      clearInterval(tick);
+      if (pool.off) pool.off('freed', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    const tick = setInterval(() => { if (!keepWaiting()) done(); }, Math.min(500, ms));
+    if (pool.on) pool.on('freed', done);
+  });
 }
 
 function waitFor(ms, alive) {
@@ -146,6 +192,8 @@ async function runOnAccount(o, lease, pending, tried, failures, overloaded) {
   try {
     while (left.length) {
       if (!alive()) throw new StopError();
+      // Tính năng sắp dừng (sản phẩm khác lỗi video): cảnh đang dở đã xong và được lưu, không gửi cảnh mới
+      if (!late && runner.stopping) throw new StopError();
       const scene = left[0];
       try {
         const dir = path.join(tmpRoot, `scene_${scene.index}`);
@@ -189,7 +237,7 @@ async function runOnAccount(o, lease, pending, tried, failures, overloaded) {
             if (session.awaitLate) {
               late = await session.awaitLate(retryMs, () => !alive(), m => log(`${scene.name}: ${m}`)).catch(() => null);
             } else {
-              await waitFor(retryMs, alive);
+              await waitFor(retryMs, () => alive() && !runner.stopping);
             }
             if (!alive()) throw new StopError();
             if (late) {

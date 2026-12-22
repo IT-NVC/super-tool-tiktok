@@ -159,9 +159,9 @@ class SaleFeature extends StepFeature {
   startBatch() {
     this.validateStart();
     this.lockVideoChoice();
-    this.log(`🚀 BẮT ĐẦU VIDEO SALE — chạy gối đầu: mỗi bước 1 sản phẩm, video tạo bằng ${this.videoDescription()}.`);
+    this.log(`🚀 BẮT ĐẦU VIDEO SALE — video tạo bằng ${this.videoDescription()}; ${this.pipelineDescription()}.`);
     this.start(async runId => {
-      await this.runPipeline((p, rid) => this.runProduct(p, rid), this.getSettings().pipeline_ahead ?? 2);
+      await this.runPipeline((p, rid) => this.runProduct(p, rid), this.pipelineAhead());
       this.finishSummary(runId);
     });
   }
@@ -458,6 +458,7 @@ class SaleFeature extends StepFeature {
       sceneTimeoutMs: (Number(this.getSettings().muse_scene_timeout_min) || 20) * 60000,
       log: m => this.log(`[B4] ${m}`, dir),
       onAccount: acc => { product.museAccount = acc.name; this.emitProduct(product); },
+      onWaiting: w => { product.museWaiting = w; this.emitProduct(product); },
       validate: async (file, scene) => {
         const d = await this.videoStitcher.getDuration(file);
         if (d > scene.maxSeconds) throw new MuseError('bad_video', `Muse trả về video dài ${Math.round(d)}s cho ${scene.name} (video ghép nhiều cảnh, không phải video cảnh)`);

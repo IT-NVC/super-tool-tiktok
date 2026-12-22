@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const EventEmitter = require('events');
 const { StepFeature } = require('../core/stepFeature');
 const { runMuseScenes } = require('../muse/museVideo');
 const { MuseError, classifyReply } = require('../muse/museErrors');
@@ -14,20 +15,26 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-test-'));
 const img = path.join(tmp, 'a.png');
 fs.writeFileSync(img, 'x');
 
-// Pool giả: mỗi tài khoản có 1 session giả; generate() lỗi theo kịch bản behaviour(feature, account)
-function fakePool(behaviour, names = ['acc A', 'acc B'], late = null) {
+// Pool giả: mỗi tài khoản có 1 session giả; generate() lỗi theo kịch bản behaviour(feature, account, sản phẩm)
+// opts.events: có on/off và phát 'freed' khi trả tài khoản (như pool thật)
+function fakePool(behaviour, names = ['acc A', 'acc B'], late = null, opts = {}) {
   const accounts = names.map((name, i) => ({ id: String.fromCharCode(65 + i), name, enabled: true }));
   const leased = new Set();
   const failures = [];
-  return {
+  const ee = opts.events ? new EventEmitter() : null;
+  const pool = {
     failures,
     accounts,
     leased,
+    maxLeased: 0, // số tài khoản bị giữ cùng lúc nhiều nhất
+    uses: [], // [{ label, acc }] mỗi lần 1 sản phẩm nhận 1 tài khoản
     async acquire(feature, label, log, exclude, prefer) {
       const free = accounts.filter(a => !leased.has(a.id) && !(exclude && exclude.has(a.id)));
       const acc = free.find(a => prefer && prefer.has(a.id)) || free[0];
       if (!acc) throw new MuseError('no_account', 'hết tài khoản');
       leased.add(acc.id);
+      pool.maxLeased = Math.max(pool.maxLeased, leased.size);
+      pool.uses.push({ label, acc: acc.name });
       let lastOut = null;
       return {
         account: acc,
@@ -43,15 +50,15 @@ function fakePool(behaviour, names = ['acc A', 'acc B'], late = null) {
           },
           generate: async ({ outDir, fileBase }) => {
             lastOut = { outDir, fileBase };
-            await sleep(30);
-            const err = behaviour(feature, acc);
+            await sleep(opts.sceneMs || 30);
+            const err = behaviour(feature, acc, label);
             if (err) throw err;
             const file = path.join(outDir, `${fileBase}.mp4`);
             fs.writeFileSync(file, 'video');
             return { file, size: 5 };
           }
         },
-        release: () => leased.delete(acc.id)
+        release: () => { if (leased.delete(acc.id) && ee) ee.emit('freed', acc.id); }
       };
     },
     busyAccounts(exclude) { return accounts.filter(a => leased.has(a.id) && !(exclude && exclude.has(a.id))); },
@@ -61,6 +68,11 @@ function fakePool(behaviour, names = ['acc A', 'acc B'], late = null) {
     recordSuccess() {},
     async dropSession() {}
   };
+  if (ee) {
+    pool.on = (ev, fn) => ee.on(ev, fn);
+    pool.off = (ev, fn) => ee.off(ev, fn);
+  }
+  return pool;
 }
 
 class FakeFeature extends StepFeature {
@@ -78,10 +90,19 @@ class FakeFeature extends StepFeature {
   async runProduct(p, runId) {
     try {
       await this.doStep(p, runId, 'TEXT', () => sleep(10));
-      await this.doStep(p, runId, 'VIDEO', () => runMuseScenes({
-        pool: this.pool, runner: this, runId, label: p.name, log() {}, busyPollMs: 30, overloadRetryMs: 20,
-        scenes: [1, 2, 3].map(i => ({ index: i, name: `Cảnh ${i}`, message: 'm', attachments: [{ src: img, as: 'k.png' }], target: path.join(tmp, this.feature, p.name, `c${i}.mp4`) }))
-      }), { retry: false });
+      await this.doStep(p, runId, 'VIDEO', async () => {
+        // p.failVideo: promise → sản phẩm này lỗi tạo video (không qua Muse) khi promise xong
+        if (p.failVideo) {
+          await p.failVideo;
+          throw Object.assign(new Error(`video của ${p.name} lỗi`), { videoError: true });
+        }
+        await runMuseScenes({
+          pool: this.pool, runner: this, runId, label: p.name, log() {}, busyPollMs: this.busyPollMs ?? 30, overloadRetryMs: 20,
+          onWaiting: w => { if (w) p.waited = true; },
+          onSaved: scene => { (p.saved = p.saved || []).push(scene.index); if (this.onSaved) this.onSaved(p, scene); },
+          scenes: [1, 2, 3].map(i => ({ index: i, name: `Cảnh ${i}`, message: 'm', attachments: [{ src: img, as: 'k.png' }], target: path.join(tmp, this.feature, p.name, `c${i}.mp4`) }))
+        });
+      }, { retry: false });
       this.markCompleted(p);
     } catch (err) {
       this.handleProductError(p, err, runId);
@@ -89,8 +110,18 @@ class FakeFeature extends StepFeature {
   }
 }
 
-const runAll = f => async () => { await f.runPipeline((p, rid) => f.runProduct(p, rid), 2); };
+// Bước video bằng công cụ chạy song song được (như Muse thật): nhiều sản phẩm cùng tạo video
+class ParallelFeature extends FakeFeature {
+  constructor(...args) {
+    super(...args);
+    this.VIDEO_STEP = 'VIDEO';
+  }
+  videoParallel() { return true; }
+}
+
+const runAll = (f, ahead = 2) => async () => { await f.runPipeline((p, rid) => f.runProduct(p, rid), ahead); };
 const waitIdle = async (...fs) => { while (fs.some(f => f.isRunning)) await sleep(20); };
+const products = (...names) => names.map((name, i) => ({ id: i, name, status: 'PENDING' }));
 
 test('Tài khoản Muse lỗi → ghi lỗi cho tài khoản đó, chuyển tài khoản khác làm tiếp, không dừng', async () => {
   let calls = 0;
@@ -234,4 +265,106 @@ test('Không có tài khoản Muse → dừng và báo lỗi', async () => {
   await waitIdle(f);
   assert.strictEqual(f.queue[0].status, 'FAILED');
   assert.match(f.stopReason, /hết tài khoản/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Gối đầu + Muse: nhiều sản phẩm tạo video cùng lúc, mỗi sản phẩm 1 tài khoản riêng
+// ---------------------------------------------------------------------------------------------------------------------
+test('Gối đầu + Muse: các sản phẩm tạo video CÙNG LÚC, mỗi sản phẩm 1 tài khoản riêng', async () => {
+  const pool = fakePool(() => null, ['acc A', 'acc B', 'acc C'], null, { sceneMs: 40 });
+  const f = new ParallelFeature('par', pool, []);
+  f.queue = products('p1', 'p2', 'p3');
+  f.start(runAll(f, 2));
+  await waitIdle(f);
+  assert.strictEqual(f.stopReason, null);
+  assert.ok(f.queue.every(p => p.status === 'COMPLETED'));
+  assert.strictEqual(pool.maxLeased, 3, '3 sản phẩm gối đầu → 3 tài khoản cùng tạo video');
+  const byProduct = new Map(f.queue.map(p => [p.name, new Set(pool.uses.filter(u => u.label === p.name).map(u => u.acc))]));
+  for (const [name, accs] of byProduct) assert.strictEqual(accs.size, 1, `${name} chỉ dùng 1 tài khoản`);
+  assert.strictEqual(new Set([...byProduct.values()].map(s => [...s][0])).size, 3, 'mỗi sản phẩm 1 tài khoản khác nhau');
+  assert.ok(!f.queue.some(p => p.waited), 'đủ tài khoản thì không ai phải chờ');
+});
+
+test('Video Flow (không song song): vẫn mỗi lúc 1 sản phẩm tạo video', async () => {
+  const pool = fakePool(() => null, ['acc A', 'acc B', 'acc C']);
+  const f = new FakeFeature('ser', pool, []); // công cụ không chạy song song được
+  f.queue = products('p1', 'p2', 'p3');
+  f.start(runAll(f, 2));
+  await waitIdle(f);
+  assert.ok(f.queue.every(p => p.status === 'COMPLETED'));
+  assert.strictEqual(pool.maxLeased, 1);
+});
+
+test('Nhiều sản phẩm gối đầu hơn số tài khoản → sản phẩm sau CHỜ tài khoản rảnh (đánh thức ngay khi có), không lỗi', async () => {
+  const pool = fakePool(() => null, ['acc A', 'acc B'], null, { events: true });
+  const f = new ParallelFeature('wait', pool, []);
+  f.busyPollMs = 60000; // chỉ thức dậy nhờ sự kiện 'freed' (không có thì test treo tới hết giờ)
+  f.queue = products('p1', 'p2', 'p3', 'p4', 'p5');
+  const t0 = Date.now();
+  f.start(runAll(f, 4));
+  await waitIdle(f);
+  assert.strictEqual(f.stopReason, null);
+  assert.ok(f.queue.every(p => p.status === 'COMPLETED'), 'mọi sản phẩm đều xong');
+  assert.strictEqual(pool.maxLeased, 2, 'không bao giờ quá số tài khoản');
+  assert.deepStrictEqual(pool.failures, []);
+  assert.ok(f.queue.some(p => p.waited), 'có sản phẩm phải chờ tài khoản');
+  assert.ok(Date.now() - t0 < 5000, 'được đánh thức ngay khi tài khoản rảnh, không chờ hết chu kỳ');
+  for (const p of f.queue) assert.strictEqual(new Set(pool.uses.filter(u => u.label === p.name).map(u => u.acc)).size, 1, `${p.name}: 3 cảnh cùng 1 tài khoản`);
+});
+
+test('Sản phẩm lỗi video trong lúc sản phẩm khác đang tạo video → làm xong cảnh đang dở rồi mới dừng, không bắt đầu việc mới', async () => {
+  const pool = fakePool(() => null, ['acc A', 'acc B'], null, { sceneMs: 40 });
+  const notes = [];
+  const f = new ParallelFeature('drain', pool, notes);
+  let failNow;
+  const [p1, p2, p3] = f.queue = products('p1', 'p2', 'p3');
+  p2.failVideo = new Promise(r => { failNow = r; });
+  // p1 lưu xong cảnh 1 (và đã gửi cảnh 2) → p2 lỗi video
+  f.onSaved = (p, scene) => { if (p === p1 && scene.index === 1) setTimeout(failNow, 5); };
+  const events = [];
+  f.on('finished', () => events.push(`stop after ${(p1.saved || []).join(',')}`));
+  f.start(runAll(f, 1));
+  await waitIdle(f);
+  assert.match(f.stopReason, /p2[\s\S]*video của p2 lỗi/);
+  assert.strictEqual(p2.status, 'FAILED');
+  assert.deepStrictEqual(p1.saved, [1, 2], 'cảnh 2 đang dở được làm xong và lưu; cảnh 3 không gửi');
+  assert.deepStrictEqual(events, ['stop after 1,2'], 'chỉ dừng hẳn sau khi cảnh đang dở của p1 xong');
+  assert.strictEqual(p1.status, 'STOPPED');
+  assert.strictEqual(p1.error, 'Dừng vì lỗi tạo video');
+  assert.strictEqual(p3.status, 'PENDING', 'không bắt đầu sản phẩm mới khi đang chờ dừng');
+  assert.strictEqual(pool.leased.size, 0, 'trả hết tài khoản');
+  assert.ok(notes.some(n => /DỪNG/.test(n)));
+});
+
+test('Đang chờ dừng mà bấm Dừng → dừng ngay, vẫn giữ lý do lỗi', async () => {
+  const pool = fakePool(() => null, ['acc A', 'acc B'], null, { sceneMs: 200 });
+  const f = new ParallelFeature('drain2', pool, []);
+  const [p1, p2] = f.queue = products('p1', 'p2');
+  let failNow;
+  p2.failVideo = new Promise(r => { failNow = r; });
+  f.start(runAll(f, 1));
+  while (!pool.leased.size) await sleep(5); // p1 đang tạo video
+  failNow();
+  while (!f.stopping) await sleep(5);
+  assert.strictEqual(f.status().stopping, f.stopping.reason);
+  f.stop();
+  await waitIdle(f);
+  assert.match(f.stopReason, /video của p2 lỗi/);
+  assert.strictEqual(f.stopping, null);
+  assert.ok(!(p1.saved && p1.saved.length), 'bấm Dừng: không chờ cảnh đang dở');
+});
+
+test('Tạm dừng: sản phẩm đang chờ tài khoản không lấy tài khoản mới tới khi Tiếp tục', async () => {
+  const pool = fakePool(() => null, ['acc A'], null, { events: true, sceneMs: 30 });
+  const f = new ParallelFeature('pause', pool, []);
+  const [p1, p2] = f.queue = products('p1', 'p2');
+  f.start(runAll(f, 1));
+  while (!p2.waited) await sleep(5); // p1 giữ acc A, p2 đang chờ
+  f.pause();
+  while (!(p1.saved && p1.saved.length === 3)) await sleep(5); // p1 vẫn làm xong bước video đang dở
+  await sleep(150);
+  assert.ok(!pool.uses.some(u => u.label === 'p2'), 'đang tạm dừng: p2 chưa lấy tài khoản');
+  f.resume();
+  await waitIdle(f);
+  assert.ok(f.queue.every(p => p.status === 'COMPLETED'));
 });
