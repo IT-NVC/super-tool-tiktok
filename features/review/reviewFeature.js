@@ -14,6 +14,7 @@ const { buildReviewMessages } = require('./museMessage');
 const { runMuseScenes } = require('../../muse/museVideo');
 const { flowVideoOption, flowVideoPayload } = require('../../core/flowVideoOptions');
 const { MuseError } = require('../../muse/museErrors');
+const { withReviewerModels } = require('./reviewerModels');
 
 const { SCENE_COUNT } = P;
 // Các lựa chọn tạo VIDEO cảnh (ảnh luôn do Google Flow tạo). Lõi chọn công cụ: core/videoChoice.js.
@@ -227,17 +228,15 @@ class ReviewFeature extends StepFeature {
     });
   }
 
+  // Ảnh gửi kèm ChatGPT / Flow: ảnh sản phẩm + ảnh người mẫu (model nhân vật chọn riêng / mặc định / xoay vòng, hoặc ảnh
+  // người mẫu trong thư mục sản phẩm — reviewerModels.js)
   referenceFiles(product) {
     const files = [];
-    const cfg = this.config;
-    const globalReviewer = cfg.global_reviewer_path && this.resolve(cfg.global_reviewer_path);
-    if (cfg.use_global_reviewer && globalReviewer && fs.existsSync(globalReviewer)) product.reviewerPath = globalReviewer;
-    if (product.imagePath && fs.existsSync(product.imagePath)) {
-      files.push({ kind: 'product', name: path.basename(product.imagePath), base64: fs.readFileSync(product.imagePath).toString('base64'), mimeType: mimeOf(product.imagePath) });
-    }
-    if (product.reviewerPath && fs.existsSync(product.reviewerPath)) {
-      files.push({ kind: 'reviewer', name: path.basename(product.reviewerPath), base64: fs.readFileSync(product.reviewerPath).toString('base64'), mimeType: mimeOf(product.reviewerPath) });
-    }
+    const add = (kind, file) => files.push({ kind, name: path.basename(file), base64: fs.readFileSync(file).toString('base64'), mimeType: mimeOf(file) });
+    if (product.imagePath && fs.existsSync(product.imagePath)) add('product', product.imagePath);
+    const rv = this.reviewerFor(product);
+    if (rv && fs.existsSync(rv.path)) add('reviewer', rv.path);
+    else if (rv) this.warn(`"${product.name}": không thấy ảnh model nhân vật "${rv.name}" (${rv.path}), làm tiếp không có ảnh người mẫu.`, this.productDir(product));
     return files;
   }
 
@@ -315,13 +314,15 @@ class ReviewFeature extends StepFeature {
     const dir = this.productDir(product);
     const hookStyle = P.HOOK_STYLES[this.hookStyleIndex++ % P.HOOK_STYLES.length];
     const priceOpener = this.nextPriceOpener();
+    const reviewerAttached = files.some(f => f.kind === 'reviewer');
+    const reviewer = reviewerAttached ? this.reviewerFor(product) : null;
     const promptText = P.buildScriptPrompt({
       product, config: this.config, masterAgent: this.masterAgent, hookStyle, priceOpener, characterPrompt: this.imagePromptFor(product),
-      brollInScene: this.brollInScene(), reviewerAttached: !!(product.reviewerPath && fs.existsSync(product.reviewerPath))
+      brollInScene: this.brollInScene(), reviewerAttached
     });
     const jobId = `review_chatgpt_${product.id}_${Date.now()}`;
     const chosen = this.imagePromptFor(product);
-    this.log(`[B1] "${product.name}": ChatGPT viết kịch bản 3 cảnh (hook: ${hookStyle}${chosen ? `, prompt ảnh nhân vật "${chosen.name}"` : ''})...`, dir);
+    this.log(`[B1] "${product.name}": ChatGPT viết kịch bản 3 cảnh (hook: ${hookStyle}${chosen ? `, prompt ảnh nhân vật "${chosen.name}"` : ''}${reviewer ? `, model nhân vật "${reviewer.name}"` : ', không có ảnh người mẫu'})...`, dir);
     const result = await this.extJob('PROCESS_CHATGPT', { jobId, productId: jobId, productName: product.name, promptText, files },
       'CHATGPT_COMPLETED', 'CHATGPT_FAILED', 2700000, runId);
     const returned = result.data && result.data.prompts;
@@ -337,7 +338,7 @@ class ReviewFeature extends StepFeature {
     if (result.data.fullScript) fs.writeFileSync(path.join(dir, 'script.txt'), result.data.fullScript, 'utf8');
     fs.writeFileSync(path.join(dir, 'prompts.json'), JSON.stringify(plans, null, 2), 'utf8');
     fs.writeFileSync(path.join(dir, 'broll.json'), JSON.stringify(brollPlans, null, 2), 'utf8');
-    this.saveProgress(dir, { chatgpt: 'done' });
+    this.saveProgress(dir, { chatgpt: 'done', reviewer_model: reviewer ? reviewer.name : null });
     this.success(`[B1] Kịch bản "${product.name}": ${plans.length} cảnh thoại + ${brollPlans.length} B-roll`, dir);
   }
 
@@ -655,5 +656,7 @@ const RERUN_OPTIONS = [
   { value: 'VIDEO_ALL', label: 'B3: Làm lại mọi video', desc: 'xoá mọi video cảnh, tạo lại hết' },
   { value: 'STITCH', label: 'B4: Ghép lại', desc: 'chỉ ghép lại video cuối' }
 ];
+
+withReviewerModels(ReviewFeature);
 
 module.exports = { ReviewFeature, STEPS, RERUN_OPTIONS, VIDEO_OPTIONS };

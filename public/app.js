@@ -140,13 +140,14 @@ function productHtml(name, p) {
   const pct = Math.round(p.progress || 0);
   const opts = (f.rerunOptions || []).map(o => `<option value="${o.value}" title="${esc(o.desc)}">${esc(o.label)}</option>`).join('');
   return `<div class="product ${done ? 'done' : ''} ${failed ? 'failed' : ''}" data-id="${p.id}">
-    <div class="p-top">${promptList().length ? `<input type="checkbox" class="p-sel" data-sel title="Chọn để gán prompt ảnh hàng loạt (Shift + bấm để chọn cả đoạn)" ${state.selected[name].has(p.id) ? 'checked' : ''}>` : ''}<span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
+    <div class="p-top">${canPick(name) ? `<input type="checkbox" class="p-sel" data-sel title="Chọn để gán prompt ảnh / model nhân vật hàng loạt (Shift + bấm để chọn cả đoạn)" ${state.selected[name].has(p.id) ? 'checked' : ''}>` : ''}<span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
     <div class="bar"><div style="width:${pct}%"></div></div>
     <div class="steps">${steps}</div>
     ${p.error ? `<div class="p-err">${esc(p.error)}</div>` : ''}
     <div class="p-meta">
       ${p.museAccount ? `<span>Muse: <b>${esc(p.museAccount)}</b></span>` : ''}
       ${productPromptHtml(name, p)}
+      ${productReviewerHtml(name, p)}
       <span class="p-actions">
         <button class="btn small" data-detail>Chi tiết</button>
         <button class="btn small" data-folder>Thư mục</button>
@@ -184,23 +185,39 @@ function renderProducts(name) {
   box.innerHTML = f.products.map(p => productHtml(name, p)).join('');
 }
 
-// Thanh gán prompt ảnh hàng loạt: tích nhiều sản phẩm → 1 prompt
+// Thanh gán hàng loạt: tích nhiều sản phẩm → 1 prompt ảnh nhân vật / 1 model nhân vật (Video Review)
+const hasModels = name => name === 'review' && modelList().length > 0;
+const canPick = name => promptList().length > 0 || hasModels(name);
 function renderBulkBar(name) {
   const bar = $(`#${name}-bulk`);
   const products = state.features[name].products || [];
   if (!bar) return;
-  if (!promptList().length || !products.length) { bar.innerHTML = ''; return; }
+  if (!canPick(name) || !products.length) { bar.innerHTML = ''; return; }
   const sel = state.selected[name];
-  const keep = bar.querySelector('[data-bulk-ip]');
-  const chosen = keep ? keep.value : '';
+  const kept = attr => { const el = bar.querySelector(`[${attr}]`); return el ? el.value : ''; };
   const all = products.length && products.every(p => sel.has(p.id));
+  const dis = sel.size ? '' : 'disabled';
   bar.innerHTML = `<label class="bulk-all"><input type="checkbox" data-bulk-all ${all ? 'checked' : ''}> Chọn tất cả</label>
     <span class="muted">Đã chọn <b>${sel.size}</b>/${products.length}</span>
     <span style="flex:1"></span>
-    <span class="muted">Prompt ảnh nhân vật:</span>
-    <select class="small" data-bulk-ip>${promptOptions(chosen, [['', 'Theo prompt mặc định'], ['builtin', BUILTIN_LABEL[name]]])}</select>
-    <button class="btn small primary" data-bulk-apply ${sel.size ? '' : 'disabled'}>Gán cho ${sel.size || ''} sản phẩm đã chọn</button>
+    ${promptList().length ? `<span class="bulk-group"><span class="muted">Prompt ảnh nhân vật:</span>
+      <select class="small" data-bulk-ip>${promptOptions(kept('data-bulk-ip'), [['', 'Theo prompt mặc định'], ['builtin', BUILTIN_LABEL[name]]])}</select>
+      <button class="btn small primary" data-bulk-apply ${dis}>Gán cho ${sel.size || ''} sản phẩm đã chọn</button></span>` : ''}
+    ${hasModels(name) ? `<span class="bulk-group"><span class="muted">Model nhân vật:</span>
+      <select class="small" data-bulk-rv>${promptOptions(kept('data-bulk-rv'), [['', 'Theo model mặc định'], ['folder', RV_FOLDER_LABEL]], modelList())}</select>
+      <button class="btn small primary" data-bulk-rv-apply ${dis}>Gán cho ${sel.size || ''} sản phẩm đã chọn</button></span>` : ''}
     ${sel.size ? '<button class="btn small" data-bulk-clear>Bỏ chọn</button>' : ''}`;
+}
+
+async function applyBulkReviewer(name) {
+  const ids = [...state.selected[name]];
+  const sel = $(`#${name}-bulk [data-bulk-rv]`);
+  const label = sel.selectedOptions[0].textContent;
+  if (!ids.length) return;
+  if (!confirm(`Gán model nhân vật "${label}" cho ${ids.length} sản phẩm đã chọn?`)) return;
+  state.selected[name].clear();
+  await assignReviewer(ids, sel.value, label);
+  renderProducts(name);
 }
 
 async function applyBulkPrompt(name) {
@@ -261,11 +278,17 @@ for (const name of FEATURES) {
     }
     if (e.target.matches('[data-bulk-clear]')) { state.selected[name].clear(); renderProducts(name); }
     if (e.target.matches('[data-bulk-apply]')) run(() => applyBulkPrompt(name))();
+    if (e.target.matches('[data-bulk-rv-apply]')) run(() => applyBulkReviewer(name))();
   });
   document.addEventListener('change', e => {
     if (!e.target.matches(`#${name}-products [data-ip]`)) return;
     const id = e.target.closest('.product').dataset.id;
     run(() => assignPrompt(name, [id], e.target.value, e.target.selectedOptions[0].textContent))();
+  });
+  document.addEventListener('change', e => {
+    if (!e.target.matches(`#${name}-products [data-rv]`)) return;
+    const id = e.target.closest('.product').dataset.id;
+    run(() => assignReviewer([id], e.target.value, e.target.selectedOptions[0].textContent))();
   });
   document.addEventListener('change', e => {
     if (!e.target.matches(`#${name}-products [data-step]`)) return;
@@ -469,8 +492,7 @@ const SETTINGS_SCHEMA = [
     ['flow_url', 'Link Google Flow', 'text'],
     ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
     ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
-    ['use_global_reviewer', 'Dùng 1 người review cho mọi sản phẩm', 'bool'],
-    ['global_reviewer_path', 'Ảnh người review', 'reviewer'],
+    ['default_reviewer_model', 'Model nhân vật mặc định (sản phẩm chưa chọn riêng)', 'rvdefault', 'Ảnh người mẫu gửi kèm cho ChatGPT và Google Flow. Thêm / đổi model ở thẻ "Model nhân vật" bên dưới.'],
     ['broll_enabled', 'Có B-roll', 'bool'],
     ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (video cảnh tự chèn)|overlay=Video B-roll riêng chèn lên'],
     ['default_image_prompt', 'Prompt ảnh nhân vật mặc định (sản phẩm chưa chọn riêng)', 'ipdefault'],
@@ -566,6 +588,120 @@ async function assignPrompt(name, ids, choice, label) {
   return r;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Model nhân vật (Video Review): thư viện ảnh người mẫu (Cài đặt, lưu ngay khi sửa) + chọn cho từng sản phẩm / nhiều sản phẩm
+// ---------------------------------------------------------------------------------------------------------------------
+const modelList = () => ((state.settings.review || {}).reviewer_models || []).filter(m => m && m.id && m.name && m.path);
+const RV_FOLDER_LABEL = 'Ảnh trong thư mục sản phẩm';
+const RV_DEFAULT_HEAD = [['', 'Ảnh người mẫu trong thư mục sản phẩm (như cũ)'], ['__rotate__', 'Xoay vòng các model theo thứ tự sản phẩm']];
+const rvImageUrl = m => `/api/review/reviewer-models/${encodeURIComponent(m.id)}/image?v=${encodeURIComponent(m.path)}`;
+
+function reviewerItemHtml(m) {
+  return `<div class="rv-item" data-rv-id="${esc(m.id)}">
+    <img src="${rvImageUrl(m)}" alt="${esc(m.name)}" title="${esc(m.name)}">
+    <input type="text" class="rv-name" value="${esc(m.name)}" title="Sửa tên rồi bấm Enter hoặc bấm ra ngoài để lưu">
+    <div class="rv-actions"><button class="btn small" data-rv-replace>Đổi ảnh</button><button class="btn small danger" data-rv-del>Xoá</button></div>
+  </div>`;
+}
+
+function renderReviewerLibrary() {
+  let card = $('#rv-card');
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'card rv-card';
+    card.id = 'rv-card';
+    $('#settings-form').append(card);
+    card.addEventListener('click', e => {
+      const item = e.target.closest('.rv-item');
+      if (e.target.matches('[data-rv-del]')) run(() => deleteReviewer(item.dataset.rvId))();
+      if (e.target.matches('[data-rv-replace]')) { card.dataset.replacing = item.dataset.rvId; $('#rv-replace').click(); }
+    });
+    card.addEventListener('change', e => {
+      if (e.target.id === 'rv-upload') run(() => uploadReviewers(e.target.files), null, renderReviewerLibrary)();
+      if (e.target.id === 'rv-replace') run(() => replaceReviewer(card.dataset.replacing, e.target.files[0]), null, renderReviewerLibrary)();
+      if (e.target.matches('.rv-name')) run(() => renameReviewer(e.target.closest('.rv-item').dataset.rvId, e.target.value), null, renderReviewerLibrary)();
+    });
+    card.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.rv-name')) e.target.blur(); });
+  }
+  const list = modelList();
+  card.innerHTML = `<h4>Model nhân vật (Video Review)</h4>
+    <div class="muted ip-help">Ảnh người mẫu (reviewer) gửi kèm cho ChatGPT viết kịch bản và Google Flow tạo ảnh, để giữ đúng 1 nhân vật
+      xuyên suốt các cảnh. Mỗi ảnh là 1 model. Chọn <b>Model nhân vật mặc định</b> ở thẻ Video Review, chọn riêng trên thẻ sản phẩm,
+      hoặc tích nhiều sản phẩm rồi gán 1 lần. Thêm / đổi tên / đổi ảnh / xoá ở đây được lưu ngay.</div>
+    <div class="rv-grid">${list.map(reviewerItemHtml).join('') || `<div class="muted ip-empty">Chưa có model nào: sản phẩm dùng ảnh người mẫu trong thư mục của nó (file tên có "reviewer", "mau" hoặc "nguoimau"); không có ảnh thì ChatGPT tự mô tả nhân vật.</div>`}</div>
+    <label class="btn small rv-upload">+ Tải ảnh model (chọn được nhiều ảnh)<input type="file" id="rv-upload" accept="image/png,image/jpeg,image/webp" multiple hidden></label>
+    <input type="file" id="rv-replace" accept="image/png,image/jpeg,image/webp" hidden>`;
+}
+
+// Ô "Model nhân vật mặc định" cập nhật ngay theo thư viện (giữ lựa chọn đang sửa nếu model còn)
+function refreshReviewerSelects() {
+  document.querySelectorAll('select[data-rv-select]').forEach(sel => {
+    const v = sel.value;
+    sel.innerHTML = promptOptions(v, RV_DEFAULT_HEAD, modelList());
+    if (sel.value !== v) sel.value = '';
+  });
+}
+
+function reviewerLibraryChanged(r) {
+  state.settings = r.settings;
+  renderReviewerLibrary();
+  refreshReviewerSelects();
+  renderProducts('review');
+}
+
+async function uploadReviewers(files) {
+  if (!files || !files.length) return;
+  const fd = new FormData();
+  for (const file of files) fd.append('images', file);
+  const r = await api('POST', '/api/review/reviewer-models', fd);
+  reviewerLibraryChanged(r);
+  toast(`Đã thêm ${r.added.length} model nhân vật ✓`);
+}
+
+async function replaceReviewer(id, file) {
+  if (!id || !file) return;
+  const fd = new FormData();
+  fd.append('image', file);
+  reviewerLibraryChanged(await api('POST', `/api/review/reviewer-models/${encodeURIComponent(id)}/image`, fd));
+  toast('Đã đổi ảnh model ✓');
+}
+
+async function renameReviewer(id, name) {
+  const m = modelList().find(x => x.id === id);
+  if (!m || m.name === name.trim()) return;
+  reviewerLibraryChanged(await api('POST', `/api/review/reviewer-models/${encodeURIComponent(id)}`, { name }));
+  toast('Đã đổi tên model ✓');
+}
+
+async function deleteReviewer(id) {
+  const m = modelList().find(x => x.id === id);
+  if (!m) return;
+  const isDefault = (state.settings.review || {}).default_reviewer_model === id;
+  if (!confirm(`Xoá model "${m.name}"? Sản phẩm đang chọn model này sẽ dùng model mặc định${isDefault ? '; model mặc định đổi thành ảnh người mẫu trong thư mục sản phẩm' : ''}.`)) return;
+  reviewerLibraryChanged(await api('DELETE', `/api/review/reviewer-models/${encodeURIComponent(id)}`));
+  toast('Đã xoá model ✓');
+}
+
+// Ô chọn model trên thẻ sản phẩm Video Review (kèm ảnh nhỏ của model đang dùng)
+function productReviewerHtml(name, p) {
+  if (!hasModels(name)) return '';
+  const r = p.reviewer || {};
+  const list = modelList();
+  const def = (state.settings.review || {}).default_reviewer_model || '';
+  const defName = def === '__rotate__' ? `xoay vòng${!r.choice && r.name ? `: ${r.name}` : ''}` : (list.find(m => m.id === def) || {}).name || 'ảnh trong thư mục';
+  const using = list.find(m => m.id === r.id);
+  const title = r.name ? `${r.name}${r.source === 'folder' ? ' (ảnh trong thư mục sản phẩm)' : ''}` : 'không có ảnh người mẫu';
+  return `<label class="p-ip p-rv" title="Model nhân vật đang dùng: ${esc(title)}">${using ? `<img class="p-rv-img" src="${rvImageUrl(using)}" alt="">` : ''}Model
+    <select class="small" data-rv>${promptOptions(r.choice || '', [['', `Mặc định (${defName})`], ['folder', RV_FOLDER_LABEL]], list)}</select></label>`;
+}
+
+// Gán model cho sản phẩm (1 hoặc nhiều); báo sản phẩm nào đã có kịch bản (cần chạy lại từ B1 để áp dụng)
+async function assignReviewer(ids, choice, label) {
+  const r = await api('POST', '/api/review/reviewer-model', { productIds: ids, choice });
+  if (r.done.length) alert(`Đã gán model "${label}" cho ${r.count} sản phẩm.\n\n${r.done.length} sản phẩm đã có kịch bản, muốn áp dụng model mới thì chọn "Chạy lại từ… → ${r.rerunLabel}" (viết lại kịch bản, tạo lại ảnh và video):\n${r.done.join('\n')}`);
+  return r;
+}
+
 function getPath(obj, prefix, key) { return prefix ? (obj[prefix] || {})[key] : obj[key]; }
 
 function renderSettings() {
@@ -578,12 +714,13 @@ function renderSettings() {
     else if (type === 'textarea') input = `<textarea id="${id}">${esc(v || '')}</textarea>`;
     else if (type === 'ipdefault') input = `<select id="${id}" data-ip-select="${group.prefix}">${promptOptions(v || '', defaultSelectHead(group.prefix))}</select>`;
     else if (type === 'lines') input = `<textarea id="${id}">${esc((v || []).join('\n'))}</textarea>`;
-    else if (type === 'reviewer') input = `<div><input type="file" id="${id}" accept="image/*"><div class="muted" style="font-size:12px">${esc(v || 'chưa có')}</div>${v ? `<img class="reviewer-img" src="/api/review/reviewer-image?t=${Date.now()}">` : ''}</div>`;
+    else if (type === 'rvdefault') input = `<select id="${id}" data-rv-select>${promptOptions(v || '', RV_DEFAULT_HEAD, modelList())}</select>`;
     else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
     else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
     return `<div class="field"><label for="${id}" title="${esc(help || '')}">${esc(label)}</label>${input}</div>`;
   }).join('')}</div>`).join('');
   renderPromptLibrary();
+  renderReviewerLibrary();
   const net = $('#set-g-muse_network');
   if (net) {
     const note = document.createElement('div');
@@ -599,14 +736,6 @@ function renderSettings() {
     net.addEventListener('change', show);
     show();
   }
-  const file = $('#set-review-global_reviewer_path');
-  if (file) file.addEventListener('change', run(async () => {
-    if (!file.files[0]) return;
-    const fd = new FormData();
-    fd.append('image', file.files[0]);
-    await api('POST', '/api/review/upload-reviewer', fd);
-    toast('Đã lưu ảnh người review');
-  }));
 }
 
 $('#save-settings').addEventListener('click', run(async () => {
@@ -614,7 +743,6 @@ $('#save-settings').addEventListener('click', run(async () => {
   for (const group of SETTINGS_SCHEMA) {
     const target = group.prefix ? (patch[group.prefix] = {}) : patch;
     for (const [key, , type] of group.fields) {
-      if (type === 'reviewer') continue;
       const el = $(`#set-${group.prefix || 'g'}-${key}`);
       if (!el) continue;
       if (type === 'bool') target[key] = el.checked;

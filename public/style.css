@@ -88,7 +88,6 @@ select.small { font-size: 12px; padding: 2px 4px; }
 .field label { color: var(--muted); font-size: 13px; }
 .field input[type=text], .field input[type=number], .field textarea, .field select { width: 100%; }
 .field textarea { min-height: 70px; resize: vertical; }
-.reviewer-img { max-width: 90px; max-height: 120px; border-radius: 6px; display: block; margin-top: 6px; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
 .modal.hidden { display: none; }
 .modal-box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: min(1100px, 94vw); max-height: 90vh; display: flex; flex-direction: column; }
@@ -122,3 +121,15 @@ pre.box { background: #0b1224; border: 1px solid var(--line); border-radius: 8px
 .bulk:empty { display: none; }
 .bulk-all { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .p-sel { margin-right: 6px; }
+.bulk-group { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Model nhân vật (Video Review) */
+.rv-card { grid-column: 1 / -1; }
+.rv-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.rv-item { width: 150px; border: 1px solid var(--line); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.rv-item img { width: 100%; height: 180px; object-fit: cover; border-radius: 6px; background: #0b1224; }
+.rv-item .rv-name { width: 100%; }
+.rv-actions { display: flex; gap: 4px; }
+.rv-actions .btn { flex: 1; padding-left: 4px; padding-right: 4px; }
+.rv-upload { display: inline-block; cursor: pointer; }
+.p-rv-img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }

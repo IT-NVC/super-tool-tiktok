@@ -15,6 +15,7 @@ const ExtensionBridge = require('./core/extensionBridge');
 const { systemNotify, revealPath, openBrowser } = require('./core/notify');
 const { MuseAccountPool } = require('./muse/accountPool');
 const { normalizePrompts, listPrompts, ROTATE } = require('./core/imagePromptLibrary');
+const RM = require('./features/review/reviewerModels');
 const museLib = require('./muse/muse');
 const { SaleFeature, RERUN_OPTIONS: SALE_RERUN, readClipSources } = require('./features/sale/saleFeature');
 const { ReviewFeature, RERUN_OPTIONS: REVIEW_RERUN } = require('./features/review/reviewFeature');
@@ -38,6 +39,12 @@ function mergeDeep(base, extra) {
 }
 let settings = mergeDeep(readJson(EXAMPLE_FILE) || {}, readJson(SETTINGS_FILE) || {});
 if (!fs.existsSync(SETTINGS_FILE)) fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+// Cài đặt cũ "Dùng 1 người review cho mọi sản phẩm" → 1 model nhân vật trong thư viện, làm model mặc định (1 lần)
+const reviewerMigration = RM.migrateLegacyReviewer(settings.review, ROOT);
+if (reviewerMigration) {
+  settings = mergeDeep(settings, { review: reviewerMigration });
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+}
 function saveSettings(patch) {
   settings = mergeDeep(settings, patch);
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
@@ -82,6 +89,7 @@ const publicProduct = (p, f) => {
   if (f) {
     const ip = f.imagePromptFor(p);
     rest.imagePrompt = { choice: f.productImagePromptChoice(p), name: ip ? ip.name : '', source: ip ? ip.source : '' };
+    if (f.publicReviewer) rest.reviewer = f.publicReviewer(p); // model nhân vật (Video Review)
   }
   return rest;
 };
@@ -181,6 +189,11 @@ app.post('/api/settings', wrap(req => {
   for (const name of Object.keys(features)) {
     const d = patch[name] && patch[name].default_image_prompt;
     if (d && d !== ROTATE && !(patch.image_prompts || listPrompts(settings)).some(c => c.id === d)) throw new Error('Prompt ảnh mặc định không tồn tại');
+  }
+  if (patch.review) {
+    delete patch.review.reviewer_models; // thư viện model nhân vật chỉ sửa qua /api/review/reviewer-models
+    const d = patch.review.default_reviewer_model;
+    if (d && d !== RM.ROTATE && !RM.listModels(settings.review).some(m => m.id === d)) throw new Error('Model nhân vật mặc định không tồn tại');
   }
   if (patch.muse_network !== undefined && !['proxy', 'vpn'].includes(patch.muse_network)) throw new Error('Mạng cho Muse chỉ là "proxy" hoặc "vpn"');
   if (patch.muse_countries !== undefined) {
@@ -299,22 +312,105 @@ app.post('/api/sale/upload-clip', upload.single('clip'), (req, res) => {
   res.json({ success: true });
 });
 
-// Ảnh người review dùng chung (Video Review)
-app.post('/api/review/upload-reviewer', upload.single('image'), wrap(req => {
-  if (!req.file) throw new Error('Chưa chọn ảnh.');
-  const ext = (path.extname(req.file.originalname || '') || '.png').toLowerCase().replace(/[^.a-z]/g, '');
-  const rel = `uploads/global_reviewer_${Date.now()}${ext}`;
-  fs.mkdirSync(path.join(ROOT, 'uploads'), { recursive: true });
-  fs.writeFileSync(path.join(ROOT, rel), req.file.buffer);
-  saveSettings({ review: { global_reviewer_path: rel, use_global_reviewer: true } });
-  return { path: rel };
-}));
-app.get('/api/review/reviewer-image', (req, res) => {
-  const p = settings.review && settings.review.global_reviewer_path;
-  const file = p && path.resolve(ROOT, p);
+// ---- Model nhân vật (Video Review): thư viện ảnh người mẫu tải lên trong Cài đặt, mỗi sản phẩm chọn 1 ----
+// Tên file tiếng Việt: multer mặc định đọc tên file theo latin1 → đọc theo utf8
+const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 30 }, defParamCharset: 'utf8' });
+const acceptImages = mw => (req, res, next) => mw(req, res, err => {
+  if (!err) return next();
+  res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'Ảnh quá lớn (tối đa 20 MB mỗi ảnh)' : err.code === 'LIMIT_FILE_COUNT' ? 'Tối đa 30 ảnh mỗi lần' : err.message });
+});
+const reviewerModelList = () => RM.listModels(settings.review);
+const reviewerModelOf = id => {
+  const m = reviewerModelList().find(x => x.id === id);
+  if (!m) throw new Error('Không tìm thấy model nhân vật');
+  return m;
+};
+function checkReviewerImage(file) {
+  if (!RM.imageExt(file.originalname, file.mimetype)) throw new Error(`"${file.originalname}" không phải ảnh PNG, JPG hoặc WEBP`);
+}
+function writeReviewerImage(file, id) {
+  const rel = `${RM.UPLOAD_DIR}/${id}_${Date.now().toString(36)}${RM.imageExt(file.originalname, file.mimetype)}`;
+  fs.mkdirSync(path.join(ROOT, RM.UPLOAD_DIR), { recursive: true });
+  fs.writeFileSync(path.join(ROOT, rel), file.buffer);
+  return rel;
+}
+// Chỉ xoá ảnh tool đã lưu trong uploads/reviewers (ảnh cũ chuyển từ cài đặt trước để nguyên)
+function removeReviewerImage(rel) {
+  const file = path.resolve(ROOT, rel || '');
+  if (path.dirname(file) === path.resolve(ROOT, RM.UPLOAD_DIR)) fs.rm(file, { force: true }, () => {});
+}
+function reviewerModelsChanged() {
+  features.review.emit('queue'); // thẻ sản phẩm vẽ lại ô chọn model
+  return { settings, models: reviewerModelList() };
+}
+app.get('/api/review/reviewer-models/:id/image', (req, res) => {
+  const m = reviewerModelList().find(x => x.id === req.params.id);
+  const file = m && path.resolve(ROOT, m.path);
   if (!file || !fs.existsSync(file)) return res.status(404).end();
   res.sendFile(file);
 });
+// Tải lên 1 hoặc nhiều ảnh: mỗi ảnh thành 1 model, tên lấy theo tên file (đổi được sau)
+app.post('/api/review/reviewer-models', acceptImages(imageUpload.array('images', 30)), wrap(req => {
+  const files = req.files || [];
+  if (!files.length) throw new Error('Chưa chọn ảnh.');
+  files.forEach(checkReviewerImage);
+  const list = reviewerModelList();
+  const added = [];
+  for (const file of files) {
+    const id = RM.newModelId([...list, ...added].map(m => m.id));
+    added.push({ id, name: RM.nameFromFile(file.originalname), path: writeReviewerImage(file, id) });
+  }
+  saveSettings({ review: { reviewer_models: [...list, ...added] } });
+  logger.write('review', `🧑 Đã thêm ${added.length} model nhân vật: ${added.map(m => m.name).join(', ')}`);
+  return { ...reviewerModelsChanged(), added: added.map(m => m.id) };
+}));
+// Đổi ảnh của 1 model (giữ tên và các sản phẩm đang chọn nó)
+app.post('/api/review/reviewer-models/:id/image', acceptImages(imageUpload.single('image')), wrap(req => {
+  const m = reviewerModelOf(req.params.id);
+  if (!req.file) throw new Error('Chưa chọn ảnh.');
+  checkReviewerImage(req.file);
+  const rel = writeReviewerImage(req.file, m.id);
+  saveSettings({ review: { reviewer_models: reviewerModelList().map(x => (x.id === m.id ? { ...x, path: rel } : x)) } });
+  removeReviewerImage(m.path);
+  return reviewerModelsChanged();
+}));
+// Đổi tên: { name }
+app.post('/api/review/reviewer-models/:id', wrap(req => {
+  const m = reviewerModelOf(req.params.id);
+  const name = String((req.body || {}).name || '').trim().slice(0, 60);
+  if (!name) throw new Error('Tên model nhân vật không được để trống');
+  saveSettings({ review: { reviewer_models: reviewerModelList().map(x => (x.id === m.id ? { ...x, name } : x)) } });
+  return reviewerModelsChanged();
+}));
+// Xoá: sản phẩm đang chọn model này về "theo mặc định"; model mặc định bị xoá → ảnh trong thư mục sản phẩm
+app.delete('/api/review/reviewer-models/:id', wrap(req => {
+  const m = reviewerModelOf(req.params.id);
+  const cfg = settings.review || {};
+  const users = Object.keys(cfg.product_reviewer_models || {}).filter(slug => cfg.product_reviewer_models[slug] === m.id);
+  saveSettings({ review: {
+    reviewer_models: reviewerModelList().filter(x => x.id !== m.id),
+    ...(cfg.default_reviewer_model === m.id ? { default_reviewer_model: '' } : {}),
+    product_reviewer_models: Object.fromEntries(users.map(slug => [slug, '']))
+  } });
+  removeReviewerImage(m.path);
+  logger.write('review', `🗑 Đã xoá model nhân vật "${m.name}"`);
+  return reviewerModelsChanged();
+}));
+// Chọn model nhân vật cho 1 hoặc nhiều sản phẩm: { productIds: [...], choice: '' (theo mặc định) | 'folder' | id }
+app.post('/api/review/reviewer-model', wrap(req => {
+  const f = features.review;
+  const body = req.body || {};
+  const { products, patch } = f.productReviewerPatch(body.productIds || body.productId, body.choice);
+  saveSettings({ review: patch });
+  if (products.length > 1) f.emit('queue'); else f.emit('product', products[0]);
+  const opt = REVIEW_RERUN.find(o => o.value === 'SCRIPT');
+  return {
+    count: products.length,
+    // Ảnh người mẫu gửi cho ChatGPT (B1) và Flow (B2): sản phẩm đã có kịch bản cần "Chạy lại từ B1" để áp dụng
+    done: products.filter(p => f.isStepDone(p, 'SCRIPT')).map(p => p.name),
+    rerunLabel: opt ? opt.label : 'SCRIPT'
+  };
+}));
 
 // ---- Tài khoản Muse ----
 const accountOf = req => {

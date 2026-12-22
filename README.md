@@ -106,6 +106,23 @@ Cài đặt → **Prompt tạo ảnh nhân vật**: tạo nhiều prompt, mỗi 
 - Sản phẩm đã qua bước dùng prompt cần "Chạy lại từ…" để áp dụng prompt mới: Video Sale → **B2: Ảnh Flow**,
   Video Review → **B1: Kịch bản**. Mã chung ở `core/imagePromptLibrary.js`.
 
+## Model nhân vật — Video Review (nhiều ảnh người mẫu, chọn theo sản phẩm)
+
+Cài đặt → **Model nhân vật (Video Review)**: **+ Tải ảnh model** (chọn được nhiều ảnh một lần, PNG / JPG / WEBP), mỗi ảnh là
+1 model, tên lấy theo tên file. Đổi tên (sửa ô tên rồi Enter), **Đổi ảnh**, **Xoá** được lưu ngay, không cần bấm Lưu cài đặt.
+Ảnh lưu ở `uploads/reviewers/`.
+
+- Ảnh model được gửi kèm (`ugc_ref_reviewer`) cho ChatGPT khi viết kịch bản (B1) và cho Google Flow khi tạo ảnh (B2) / video
+  Flow, để giữ đúng 1 nhân vật xuyên suốt các cảnh. Video Muse lấy nhân vật từ ảnh base của B2.
+- **Model nhân vật mặc định** (thẻ Video Review, bấm Lưu cài đặt): *ảnh người mẫu trong thư mục sản phẩm* (như cũ: file tên có
+  `reviewer`, `mau`, `nguoimau`; không có thì không gửi ảnh người mẫu) / 1 model / **xoay vòng** các model theo thứ tự sản phẩm.
+- Thẻ sản phẩm có ô **Model** (kèm ảnh nhỏ của model đang dùng): *Mặc định*, *Ảnh trong thư mục sản phẩm* (bỏ qua model mặc
+  định), hoặc 1 model. **Gán hàng loạt**: tích ô ở góc thẻ → chọn trên thanh **Model nhân vật** → **Gán cho N sản phẩm đã chọn**.
+- Xoá 1 model: sản phẩm đang chọn nó về *Mặc định*; nếu đó là model mặc định thì mặc định về *ảnh trong thư mục sản phẩm*.
+- Sản phẩm đã có kịch bản cần **Chạy lại từ… → B1: Kịch bản** để áp dụng model mới (viết lại kịch bản, tạo lại ảnh và video).
+- Cài đặt cũ **Dùng 1 người review cho mọi sản phẩm** + **Ảnh người review** được tự chuyển (1 lần, khi khởi động server) thành
+  model "Người review chung" và đặt làm model mặc định: kết quả giống như trước. Mã ở `features/review/reviewerModels.js`.
+
 ## Lỗi khi tạo video
 
 **Muse AI — tự đổi tài khoản:** tài khoản đang dùng bị lỗi (hết hạn mức, không hỗ trợ quốc gia, cookie hết hạn, proxy lỗi,
@@ -149,7 +166,7 @@ core/                     featureRunner (gối đầu, stage song song, dừng/t
   flowVideoOptions.js     lựa chọn "Google Flow" dùng chung (model, chế độ, độ phân giải, độ dài)
 chrome_extension/flow_video_settings.js   đặt chế độ / độ phân giải / độ dài trên bảng cài đặt video của Flow (Sale + Review dùng chung)
 features/sale/            Video Sale (prompt, ghép cặp file, ghép video)
-features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC)
+features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC, reviewerModels.js: model nhân vật)
 muse/                     muse.js (Playwright), accountPool.js (nhiều tài khoản, hạn mức tuần, khoá/tái sử dụng), museVideo.js, museErrors.js
 chrome_extension/         Super Tool TikTok Bridge (background gộp + content script của 2 tool)
 tests/                    npm test
