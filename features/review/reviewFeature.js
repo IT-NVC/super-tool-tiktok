@@ -442,6 +442,7 @@ class ReviewFeature extends StepFeature {
       pool: this.pool, runner: this, runId, label: product.name, scenes,
       sceneTimeoutMs: (Number(this.getSettings().muse_scene_timeout_min) || 20) * 60000,
       log: m => this.log(`[B3] ${m}`, dir),
+      debugDir: path.join(this.outBase(), '_debug'),
       onAccount: acc => { product.museAccount = acc.name; this.emitProduct(product); },
       onWaiting: w => { product.museWaiting = w; this.emitProduct(product); },
       validate: async (file, scene) => {

@@ -30,6 +30,7 @@ const { StopError } = require('../core/featureRunner');
  * @param {Function} o.onWaiting (waiting: boolean) => void   bắt đầu / thôi chờ tài khoản rảnh
  * @param {Function} o.log
  * @param {number} o.sceneTimeoutMs
+ * @param {string} o.debugDir  thư mục lưu ảnh + HTML trang Muse khi chờ lâu / hết giờ mà chưa nhận ra video
  */
 async function runMuseScenes(o) {
   const { runner, runId } = o;
@@ -215,7 +216,9 @@ async function runOnAccount(o, lease, pending, tried, failures, overloaded) {
           timeoutMs: o.sceneTimeoutMs,
           log: m => log(`${scene.name}: ${m}`),
           ignoreTexts: scene.ignoreTexts || [],
-          isCancelled: () => !alive()
+          isCancelled: () => !alive(),
+          debugDir: o.debugDir || null,
+          debugName: `${label}_canh${scene.index}_${acc.name}`
         });
         if (o.validate) await o.validate(r.file, scene);
         fs.mkdirSync(path.dirname(scene.target), { recursive: true });

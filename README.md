@@ -117,6 +117,13 @@ tính năng, kèm danh sách lỗi của từng tài khoản. Riêng chế độ
 **Dừng khi đang có sản phẩm khác tạo video:** tính năng chuyển sang *Đang dừng…* — không bắt đầu sản phẩm / bước / cảnh mới,
 các sản phẩm đang tạo video làm xong **cảnh đang dở** (video được lưu, không mất lượt Muse) rồi mới dừng hẳn. Muốn dừng ngay: bấm **Dừng**.
 
+**Muse AI — nhận video:** mỗi tin nhắn gửi Muse có thêm 1 mã riêng ở cuối (vd `[#a1b2c3]`). Muse vẽ lại khung chat mỗi khi
+có tin nhắn mới và hay nhắc lại prompt / mã trong câu trả lời, nên ở mỗi lần kiểm tra tool tìm lại tin nhắn mang mã đó (bản
+đầu tiên, trong bong bóng có cả phần đầu prompt) rồi lấy video nằm sau nó. Video chưa tải (trình phát `preload="none"`, nằm
+ngoài màn hình) được cho tải / cuộn tới; thẻ xem trước video được bấm mở. Muse ngừng trả lời 2 phút mà vẫn chưa nhận ra video,
+hoặc hết giờ → lưu ảnh màn hình + HTML + mô tả các thẻ video vào `output/<tính năng>/_debug/` (tên file có sản phẩm, cảnh,
+tài khoản) để kiểm tra.
+
 **Google Flow:** lỗi ở bước video (vi phạm chính sách, quá tải, không lấy được video…) → không thử lại, dừng tính năng đó.
 
 Khi dừng: cảnh báo trên Dashboard + thông báo Windows; clip làm xong trước lỗi vẫn giữ, chạy lại chỉ làm clip còn thiếu.
@@ -130,7 +137,7 @@ Tính năng còn lại vẫn chạy bình thường. Các bước ChatGPT/Flow t
 | Kết quả | `output/sale/<sản phẩm>/` | `output/review/<sản phẩm>/`, video cuối gom vào `output/review/_VIDEO_TONG_HOP` |
 
 Cài đặt: `config/settings.json` (sửa trong tab **Cài đặt**). Nhật ký: `logs/`, và `run.log` trong thư mục từng sản phẩm.
-Ảnh chụp màn hình khi job Chrome lỗi: `output/<tính năng>/_debug/`.
+Ảnh chụp màn hình khi job Chrome lỗi, và ảnh + HTML trang Muse khi chưa nhận ra video: `output/<tính năng>/_debug/`.
 
 ## Cấu trúc mã
 
