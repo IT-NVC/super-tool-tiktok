@@ -7,7 +7,11 @@
 // đang gối đầu tới stage đó cùng làm; giới hạn thật nằm ở tài khoản (mỗi sản phẩm 1 tài khoản Muse riêng, thiếu thì chờ).
 //
 // Mỗi tính năng có runner riêng (khoá stage riêng), nên Video Sale và Video Review chạy cùng lúc được.
+// Riêng stage dùng chung (shared: true, vd 'flow' = mọi việc trên Google Flow): khoá chung cho mọi tính năng, vì cùng
+// 1 tài khoản / 1 Chrome — Video Sale và Video Review cũng không được dùng Flow cùng lúc.
 const EventEmitter = require('events');
+
+const SHARED_LOCKS = {};
 
 class StopError extends Error {
   constructor(message = 'Đã dừng tiến trình.') {
@@ -60,17 +64,18 @@ class FeatureRunner extends EventEmitter {
     return () => this.pendingCancels.delete(fn);
   }
 
-  withLock(name, fn) {
-    const run = (this.locks[name] || Promise.resolve()).then(fn, fn);
-    this.locks[name] = run.catch(() => {});
+  withLock(name, fn, locks = this.locks) {
+    const run = (locks[name] || Promise.resolve()).then(fn, fn);
+    locks[name] = run.catch(() => {});
     return run;
   }
 
   /**
    * Tới lượt sản phẩm trên stage (theo thứ tự tới). Đang tạm dừng thì không bắt đầu stage mới; đã dừng / sắp dừng thì
-   * bỏ lượt. parallel: không khoá 1 sản phẩm một lúc (nhiều sản phẩm cùng ở stage này).
+   * bỏ lượt. parallel: không khoá 1 sản phẩm một lúc (nhiều sản phẩm cùng ở stage này). shared: khoá chung với các
+   * tính năng khác (cùng tên stage).
    */
-  withStage(stage, fn, { parallel = false } = {}) {
+  withStage(stage, fn, { parallel = false, shared = false } = {}) {
     const runId = this.runId;
     const active = this.active; // của lượt này: lượt cũ kết thúc muộn không làm sai số đếm của lượt mới
     const enter = async () => {
@@ -89,7 +94,8 @@ class FeatureRunner extends EventEmitter {
         if (this.stopping && this.isCurrent(runId) && !(active[this.stopping.stage] > 0)) this.stop(this.stopping.reason);
       }
     };
-    return parallel ? enter() : this.withLock(`stage_${stage}`, enter);
+    if (parallel) return enter();
+    return shared ? this.withLock(`stage_${stage}`, enter, SHARED_LOCKS) : this.withLock(`stage_${stage}`, enter);
   }
 
   /**

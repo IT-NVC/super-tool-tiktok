@@ -499,7 +499,7 @@ const SETTINGS_SECTIONS = [
     { title: 'Google Flow', fields: [
       ['flow_url', 'Link Google Flow', 'text'],
       ['flow_image_model', 'Model ảnh', 'text', 'Trống = mặc định của Flow.'],
-      ['flow_parallel_videos', 'Gửi cả 3 cảnh rồi chờ cùng lúc', 'bool', 'Khi tạo video bằng Google Flow.']
+      ['flow_video_retries', 'Tạo lại khi Flow lỗi video (lần)', 'number', 'Flow báo "Không thành công": xoá cache/cookie của Flow rồi tạo lại cảnh còn thiếu. 0 = dừng ngay.']
     ] },
     { title: 'Muse AI', fields: [
       ['museai_model', 'Model video', 'text', 'Trống = mặc định của Muse.'],

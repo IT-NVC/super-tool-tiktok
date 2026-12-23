@@ -12,6 +12,7 @@ let reconnectTimer = null;
 let lastHeartbeatSent = 0;
 let lastHeartbeatAck = Date.now();
 
+const startingJobs = new Set(); // jobId đang được mở tab (trước khi vào jobsById)
 const jobsById = new Map();   // jobId -> { jobId, feature, tabId, windowId, kind, type, productId }
 const jobsByTab = new Map();  // tabId -> job
 const seenCommandIds = new Set();
@@ -505,6 +506,12 @@ async function handleServerCommand(msg) {
   const cmd = COMMANDS[msg.action];
   if (!cmd) return;
   const jobId = payload.jobId;
+  // Lệnh gửi lại của job đang chạy / đang mở tab: không mở thêm tab chạy trùng (tốn thêm 1 lượt tạo)
+  if (jobId && (jobsById.has(jobId) || startingJobs.has(jobId))) return;
+  if (jobId) {
+    startingJobs.add(jobId);
+    setTimeout(() => startingJobs.delete(jobId), 120000);
+  }
   const job = { jobId, feature: payload.feature, productId: payload.productId, kind: cmd.kind, type: cmd.type };
   let tabId = null;
   try {
@@ -526,14 +533,30 @@ async function handleServerCommand(msg) {
 // Tiện ích
 // ---------------------------------------------------------------------------------------------------------------------
 // Clip video Flow của Video Sale → server (raw_clips/clip_0N.mp4). Server từ chối video đã lưu cho cảnh khác.
+// Tải video của Flow: thử kèm cookie rồi không kèm, mỗi cách vài lần (lỗi mạng "Failed to fetch" thường chỉ thoáng qua)
+async function downloadFlowVideo(url) {
+  if (/^blob:/i.test(url)) throw new Error('Đường dẫn video là blob: của trang (service worker không đọc được).');
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    for (const credentials of ['include', 'omit']) {
+      try {
+        const resp = await fetch(url, { credentials });
+        if (!resp.ok) { lastErr = new Error(`HTTP ${resp.status}`); continue; }
+        const blob = await resp.blob();
+        if (blob.size > 10000) return blob;
+        lastErr = new Error(`video rỗng (${blob.size} byte)`);
+      } catch (e) { lastErr = e; }
+    }
+    await sleep(1500 * attempt);
+  }
+  throw new Error(`Tải video từ Flow thất bại: ${lastErr ? lastErr.message : 'không rõ lỗi'}`);
+}
+
 async function uploadClipToServer(slug, index, blobUrlOrBase64, videoKey) {
   let blob = null;
   if (/^(blob:|https?:)/i.test(blobUrlOrBase64)) {
     // Service worker có quyền host với flow-content.google; trang thì bị CORS chặn
-    const resp = await fetch(blobUrlOrBase64, { credentials: 'include' });
-    if (!resp.ok) throw new Error(`Tải video từ Flow thất bại (HTTP ${resp.status}).`);
-    blob = await resp.blob();
-    if (!blob.size) throw new Error('Video tải từ Flow rỗng (0 byte).');
+    blob = await downloadFlowVideo(blobUrlOrBase64);
   } else {
     const bin = atob(blobUrlOrBase64);
     const bytes = new Uint8Array(bin.length);
@@ -545,7 +568,14 @@ async function uploadClipToServer(slug, index, blobUrlOrBase64, videoKey) {
   form.append('index', String(index));
   if (videoKey) form.append('videoKey', videoKey);
   form.append('clip', blob, `clip_0${index}.mp4`);
-  const resp = await fetch(`http://localhost:${serverPort}/api/sale/upload-clip`, { method: 'POST', body: form });
+  let resp = null, lastErr = null;
+  for (let attempt = 1; attempt <= 3 && !resp; attempt++) {
+    try { resp = await fetch(`http://localhost:${serverPort}/api/sale/upload-clip`, { method: 'POST', body: form }); } catch (e) {
+      lastErr = e;
+      await sleep(1500 * attempt);
+    }
+  }
+  if (!resp) throw new Error(`Gửi clip về tool thất bại (tool có đang chạy?): ${lastErr ? lastErr.message : ''}`);
   if (!resp.ok) {
     let reason = '';
     try { reason = (await resp.json()).error || ''; } catch (e) {}

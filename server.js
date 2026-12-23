@@ -470,9 +470,15 @@ function saveDebugScreenshot(msg) {
   logger.write(feature in features ? feature : 'system', `📸 Ảnh chụp màn hình lỗi: ${path.join(path.relative(ROOT, dir), name)}`);
 }
 
+// Chỉ nhận extension đúng phiên bản trong thư mục chrome_extension: 1 bản cũ (cài ở profile / thư mục khác) cũng kết
+// nối vào đây sẽ nhận lệnh, chạy trùng job (tốn lượt Flow) và báo lỗi thay cho bản đúng.
+const EXPECTED_EXT_VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'chrome_extension', 'manifest.json'), 'utf8')).version; } catch (e) { return null; }
+})();
+const extOk = version => !EXPECTED_EXT_VERSION || version === EXPECTED_EXT_VERSION;
+
 wssExt.on('connection', ws => {
-  bridge.setSocket(ws);
-  sysLog.success('Chrome Extension đã kết nối.');
+  ws.accepted = false;
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', raw => {
@@ -480,23 +486,38 @@ wssExt.on('connection', ws => {
     try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
     ws.isAlive = true;
     if (msg.type === 'EXTENSION_REGISTER') {
+      if (!extOk(msg.version)) {
+        if (!ws.warned) {
+          ws.warned = true;
+          sysLog.warn(`⚠️ Có 1 Chrome Extension KHÁC PHIÊN BẢN (v${msg.version || '?'}, cần v${EXPECTED_EXT_VERSION}) đang kết nối: đã bỏ qua, không gửi việc cho nó. ` +
+            'Mở chrome://extensions ở mọi profile Chrome, gỡ bản cũ của "Super Tool TikTok Bridge" (hoặc bấm Tải lại bản trong thư mục super-tool-tiktok/chrome_extension).');
+        }
+        return;
+      }
+      const others = [...wssExt.clients].filter(c => c !== ws && c.accepted && c.readyState === 1).length;
+      ws.accepted = true;
       bridge.setSocket(ws, msg.version);
+      sysLog.success(`Chrome Extension v${msg.version} đã kết nối.`);
+      if (others) sysLog.warn(`⚠️ Đang có ${others + 1} Chrome Extension cùng kết nối (nhiều profile Chrome?). Chỉ nên bật extension ở 1 profile, nếu không 1 job có thể bị chạy 2 lần.`);
       return;
     }
     if (msg.type === 'HEARTBEAT') { try { ws.send(JSON.stringify({ type: 'HEARTBEAT_ACK' })); } catch (e) {} return; }
     if (msg.type === 'PONG') return;
+    // Extension chưa đăng ký / sai phiên bản: bỏ qua mọi tin (log, kết quả job) của nó
+    if (!ws.accepted) return;
     if (msg.type === 'LOG') {
       const feature = msg.feature || bridge.featureOf(msg.jobId);
       if (msg.message) logger.write(features[feature] ? feature : 'system', `[Chrome] ${msg.message}`);
       return;
     }
     if (msg.type === 'DEBUG_SCREENSHOT') { saveDebugScreenshot(msg); return; }
-    bridge.handleMessage(msg);
+    bridge.handleMessage(msg, ws);
   });
   ws.on('close', () => {
     if (bridge.socket === ws) {
-      bridge.setSocket(null);
-      sysLog.warn('Chrome Extension mất kết nối (đang chờ kết nối lại).');
+      const other = [...wssExt.clients].find(c => c !== ws && c.accepted && c.readyState === 1);
+      bridge.setSocket(other || null);
+      if (!other) sysLog.warn('Chrome Extension mất kết nối (đang chờ kết nối lại).');
     }
   });
   ws.on('error', () => {});

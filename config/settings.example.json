@@ -44,7 +44,7 @@
     "flow_video_mode": "frames",
     "flow_video_resolution": "720p",
     "flow_video_seconds": 8,
-    "flow_parallel_videos": true,
+    "flow_video_retries": 2,
     "museai_model": "",
     "museai_clip_seconds": 10,
     "merge_video": true,

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Super Tool TikTok Bridge",
-  "version": "2.2.0",
+  "version": "2.3.2",
   "description": "Cầu nối giữa Super Tool TikTok (Video Sale + Video Review) và Chrome: ChatGPT viết nội dung, Google Flow tạo ảnh.",
   "permissions": ["tabs", "scripting", "downloads", "storage", "alarms", "debugger", "webRequest", "windows", "cookies"],
   "host_permissions": [
@@ -17,7 +17,9 @@
     "https://labs.google/*",
     "https://flow-content.google/*",
     "https://*.googleusercontent.com/*",
-    "https://*.googleapis.com/*"
+    "https://*.googleapis.com/*",
+    "https://*.googlevideo.com/*",
+    "https://*.gstatic.com/*"
   ],
   "background": { "service_worker": "background.js" },
   "content_scripts": [

@@ -102,6 +102,7 @@ test('Video Sale: chọn Muse mà không có tài khoản → báo lỗi ngay kh
 test('Video Sale: công cụ tạo video khoá theo lượt chạy', async () => {
   let release;
   const { sale, cfg } = saleSetup('flow', () => new Promise(r => { release = r; }));
+  cfg.flow_video_retries = 0; // job trả về không có clip: không tạo lại
   sale.startBatch();
   while (!release) await sleep(5);
   cfg.video_provider = 'museai'; // đổi cài đặt giữa lượt
@@ -215,4 +216,46 @@ test('Video Review: độ dài cảnh theo cài đặt Flow (lời thoại + tê
   assert.ok(t.min < t.max && t.seconds === 6);
   cfg.flow_model = 'Veo 3.1 - Lite';
   assert.strictEqual(review.config.scene_seconds, 8, 'Veo Lite luôn 8 giây');
+});
+
+test('Google Flow: ảnh Flow + video Flow chung 1 hàng chờ (mỗi lúc 1 việc), chỉ ChatGPT gối đầu; cảnh tạo từng cái một', async () => {
+  const { sale, jobs, dir } = saleSetup('flow', payload => {
+    for (const s of payload.scenes) fs.writeFileSync(path.join(dir, 'raw_clips', `clip_0${s.index}.mp4`), `video ${s.index}`);
+    return { data: { videos: [] } };
+  });
+  assert.strictEqual(sale.stageOf('IMAGE'), 'flow');
+  assert.strictEqual(sale.stageOf('VIDEO'), 'flow');
+  assert.strictEqual(sale.stageOf('CONTENT'), 'chatgpt');
+  assert.strictEqual(sale.stageOf('MOTION'), 'chatgpt');
+  await runToEnd(sale);
+  assert.strictEqual(jobs[0].payload.parallel, false);
+
+  const muse = saleSetup('museai', () => ({}));
+  assert.strictEqual(muse.sale.stageOf('IMAGE'), 'images');
+  assert.strictEqual(muse.sale.stageOf('VIDEO'), 'video');
+});
+
+test('Google Flow báo "Không thành công": tạo lại cảnh còn thiếu trong job mới (đã giữ cảnh xong), lỗi chính sách thì dừng ngay', async () => {
+  let n = 0;
+  const { sale, product, dir, jobs } = saleSetup('flow', payload => {
+    n++;
+    if (n === 1) {
+      fs.writeFileSync(path.join(dir, 'raw_clips', 'clip_01.mp4'), 'video 1');
+      throw new Error('Google Flow tạo nội dung thất bại: "Không thành công Không tạo được âm thanh"');
+    }
+    for (const s of payload.scenes) fs.writeFileSync(path.join(dir, 'raw_clips', `clip_0${s.index}.mp4`), `video ${s.index}`);
+    return { data: { videos: [] } };
+  });
+  sale.bridge.send = async () => {};
+  const realSetTimeout = global.setTimeout;
+  global.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, Math.min(ms, 5), ...a);
+  try { await runToEnd(sale); } finally { global.setTimeout = realSetTimeout; }
+  assert.strictEqual(product.status, 'COMPLETED', product.error);
+  assert.strictEqual(jobs.length, 2);
+  assert.deepStrictEqual(jobs[1].payload.scenes.map(s => s.index), [2, 3]);
+
+  const pol = saleSetup('flow', () => { throw new Error('Google Flow báo vi phạm chính sách: "x"'); });
+  await runToEnd(pol.sale);
+  assert.strictEqual(pol.jobs.length, 1);
+  assert.strictEqual(pol.product.status, 'FAILED');
 });

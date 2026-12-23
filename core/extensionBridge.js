@@ -12,6 +12,9 @@ class ExtensionBridge extends EventEmitter {
     this.socket = null;
     this.version = null;
     this.jobFeature = new Map(); // jobId -> feature, để log của extension về đúng tab
+    // jobId -> socket của extension đã xác nhận nhận job. Lệnh gửi lại (chưa thấy xác nhận) có thể tới 1 extension
+    // khác: kết quả của job chỉ nhận từ extension đang làm nó, không để bản kia báo lỗi / kết quả thay.
+    this.jobSocket = new Map();
   }
 
   setSocket(ws, version) {
@@ -29,12 +32,19 @@ class ExtensionBridge extends EventEmitter {
   }
 
   // Tin nhắn từ extension (đã parse)
-  handleMessage(msg) {
+  handleMessage(msg, ws = null) {
     if (msg.type === 'COMMAND_ACK') {
-      this.emit(`ack_${msg.commandId}`);
+      this.emit(`ack_${msg.commandId}`, ws);
       return;
     }
-    if (msg.jobId && msg.type) this.emit(`${msg.jobId}:${msg.type}`, msg);
+    if (msg.jobId && msg.type) {
+      const owner = this.jobSocket.get(msg.jobId);
+      if (owner && ws && owner !== ws) {
+        this.logger.warn(`Bỏ qua ${msg.type} của job ${msg.jobId} từ 1 Chrome Extension khác (job đang do extension đầu tiên nhận làm).`);
+        return;
+      }
+      this.emit(`${msg.jobId}:${msg.type}`, msg);
+    }
   }
 
   /**
@@ -61,7 +71,14 @@ class ExtensionBridge extends EventEmitter {
         try { this.socket.send(data); } catch (e) { this.logger.warn(`Không gửi được tới extension: ${e.message}`); }
       }
       const acked = await new Promise(resolve => {
-        const onAck = () => { clearTimeout(timer); resolve(true); };
+        const onAck = ws => {
+          clearTimeout(timer);
+          if (payload && payload.jobId && ws && !this.jobSocket.has(payload.jobId)) {
+            this.jobSocket.set(payload.jobId, ws);
+            if (this.jobSocket.size > 500) this.jobSocket.delete(this.jobSocket.keys().next().value);
+          }
+          resolve(true);
+        };
         const timer = setTimeout(() => { this.removeListener(`ack_${commandId}`, onAck); resolve(false); }, ackTimeoutMs);
         this.once(`ack_${commandId}`, onAck);
       });

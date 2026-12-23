@@ -392,17 +392,39 @@ class SaleFeature extends StepFeature {
     const motion = JSON.parse(fs.readFileSync(motionFile, 'utf8'));
     const promptOf = p => (typeof p === 'string' ? p : JSON.stringify(p, null, 2));
     const hasClip = i => { try { return fs.statSync(path.join(rawClips, `clip_0${i}.mp4`)).size > 0; } catch (e) { return false; } };
-    const scenes = [1, 2, 3].filter(i => !hasClip(i)).map(i => ({ index: i, promptText: promptOf(motion[i - 1]) }));
-    if (!scenes.length) return;
+    const missingScenes = () => [1, 2, 3].filter(i => !hasClip(i)).map(i => ({ index: i, promptText: promptOf(motion[i - 1]) }));
     const model = this.videoModel();
-    this.log(`[B4] "${product.name}": Google Flow (${model}) tạo ${scenes.length} video (cảnh ${scenes.map(s => s.index).join(', ')}) từ ảnh nhân vật...`, dir);
+    // Flow hay báo "Không thành công" (vd "Không tạo được âm thanh") cho 1 lượt: extension đã xoá cache / localStorage /
+    // sessionStorage / cookie (trừ đăng nhập) của Flow → mở dự án mới, tạo lại các cảnh còn thiếu. Flow hoàn lượt lỗi.
+    const retries = Math.max(0, Number(this.config.flow_video_retries ?? 2));
+    for (let attempt = 0; ; attempt++) {
+      const scenes = missingScenes();
+      if (!scenes.length) return;
+      try {
+        await this.runFlowVideoJob(product, runId, { dir, rawClips, baseImageFile, motion, promptOf, scenes, model, hasClip });
+        if (!missingScenes().length) return;
+        throw videoError(`Google Flow chưa trả đủ video (còn thiếu cảnh ${missingScenes().map(s => s.index).join(', ')}).`);
+      } catch (e) {
+        if (e.stopped || !this.isCurrent(runId)) throw e;
+        const fatal = /vi phạm chính sách|policy|không nhận lệnh|chưa kết nối|chưa được đăng nhập|trùng nội dung/i.test(e.message);
+        if (fatal || attempt >= retries) throw e;
+        const left = missingScenes().map(s => s.index).join(', ');
+        this.warn(`🧹 [B4] "${product.name}": ${e.message.replace(/^Google Flow lỗi khi tạo video: /, '')} → đã xoá cache, localStorage, sessionStorage, cookie của Flow; tạo lại cảnh ${left} trong dự án mới (lần ${attempt + 1}/${retries})...`, dir);
+        this.bridge.send('CLEAR_FLOW_CACHE', { jobId: null }, { feature: 'sale', attempts: 1 }).catch(() => {});
+        await new Promise(r => setTimeout(r, 5000));
+      }
+    }
+  }
+
+  async runFlowVideoJob(product, runId, { dir, rawClips, baseImageFile, motion, promptOf, scenes, model, hasClip }) {
+    this.log(`[B4] "${product.name}": Google Flow (${model}) tạo ${scenes.length} video (cảnh ${scenes.map(s => s.index).join(', ')}) từ ảnh nhân vật, từng video một...`, dir);
     const jobId = `sale_flowvid_${product.id}_${Date.now()}`;
     let result;
     try {
       result = await this.extJob('RUN_FLOW_VIDEO', {
         jobId, productId: product.id, productName: product.name, slug: product.slug,
         flowUrl: this.config.flow_url || 'https://labs.google/fx/tools/flow',
-        parallel: this.config.flow_parallel_videos !== false,
+        parallel: false, // Google Flow: tạo từng video một (render xong, lưu xong cảnh này mới gửi cảnh sau)
         videoModel: model,
         videoSettings: flowVideoPayload(this),
         aspectRatio: this.config.aspect_ratio || '9:16',

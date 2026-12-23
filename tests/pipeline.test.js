@@ -113,3 +113,13 @@ test('pipelineWorkers: số sản phẩm làm cùng lúc = gối đầu + 1, t�
   assert.strictEqual(pipelineWorkers(-3), 1);
   assert.strictEqual(pipelineWorkers('abc'), 3);
 });
+
+test('stage dùng chung (shared, vd Google Flow): 2 tính năng cũng không chạy cùng lúc', async () => {
+  const a = new FeatureRunner('a', quiet);
+  const b = new FeatureRunner('b', quiet);
+  let active = 0, max = 0;
+  const work = r => r.withStage('flow_test', async () => { active++; max = Math.max(max, active); await sleep(20); active--; }, { shared: true });
+  a.isRunning = b.isRunning = true;
+  await Promise.all([work(a), work(b), work(a), work(b)]);
+  assert.strictEqual(max, 1);
+});

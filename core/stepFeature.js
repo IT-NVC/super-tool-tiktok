@@ -39,6 +39,27 @@ class StepFeature extends FeatureRunner {
     return !!this.VIDEO_STEP && key === this.VIDEO_STEP && this.videoParallel();
   }
 
+  /** Video tạo bằng Google Flow: mọi việc trên Flow (ảnh + video) xếp 1 hàng, mỗi lúc 1 việc. */
+  flowSerial() {
+    try { return this.videoEngine().id === 'flow'; } catch (e) { return false; }
+  }
+
+  /** Bước này làm trên Google Flow? (bước video khi công cụ là Flow, hoặc bước có tool 'Google Flow') */
+  usesFlow(key) {
+    if (this.VIDEO_STEP && key === this.VIDEO_STEP) return this.flowSerial();
+    const def = (this.STEPS || []).find(s => s.key === key);
+    return !!def && /google flow/i.test(def.tool || '');
+  }
+
+  /**
+   * Stage (hàng chờ) của 1 bước. Khi video tạo bằng Google Flow: ảnh Flow và video Flow chung 1 hàng 'flow' (dùng chung
+   * cả với tính năng khác) → Flow chỉ làm 1 việc một lúc; chỉ bước ChatGPT viết content là chạy gối đầu.
+   */
+  stageOf(key) {
+    if (this.flowSerial() && this.usesFlow(key)) return 'flow';
+    return this.STEP_STAGE[key];
+  }
+
   /** Số sản phẩm gối đầu (cài đặt chung pipeline_ahead). */
   pipelineAhead() {
     const s = (this.getSettings && this.getSettings()) || {};
@@ -49,6 +70,9 @@ class StepFeature extends FeatureRunner {
   pipelineDescription() {
     const n = pipelineWorkers(this.pipelineAhead());
     if (n === 1) return 'chạy tuần tự từng sản phẩm';
+    if (this.flowSerial()) {
+      return `chạy gối đầu ${n} sản phẩm: chỉ ChatGPT viết content chạy trước; Google Flow (ảnh + video) mỗi lúc 1 việc, tạo từng video một`;
+    }
     let video = 'video mỗi lúc 1 sản phẩm';
     if (this.videoParallel()) {
       video = `video Muse tối đa ${n} sản phẩm cùng lúc, mỗi sản phẩm 1 tài khoản riêng`;
@@ -68,7 +92,8 @@ class StepFeature extends FeatureRunner {
       return;
     }
     this.setStep(product, key, 'waiting');
-    await this.withStage(this.STEP_STAGE[key], async () => {
+    const stage = this.stageOf(key);
+    await this.withStage(stage, async () => {
       const maxRetries = retry ? Math.max(0, Number(this.config.max_retries_per_step ?? 2)) : 0;
       let lastErr = null;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -92,7 +117,7 @@ class StepFeature extends FeatureRunner {
         }
       }
       throw lastErr;
-    }, { parallel: this.isParallelStep(key) });
+    }, { parallel: this.isParallelStep(key), shared: stage === 'flow' });
   }
 
   /**
@@ -119,7 +144,7 @@ class StepFeature extends FeatureRunner {
     this.saveState();
     if (err.museKind || err.videoError) {
       this.notify(`${this.title} DỪNG: ${product.name}`, err.message);
-      this.stopWhenIdle(`"${product.name}": ${err.message}`, this.STEP_STAGE[this.VIDEO_STEP] || 'video');
+      this.stopWhenIdle(`"${product.name}": ${err.message}`, this.stageOf(this.VIDEO_STEP) || 'video');
     }
   }
 

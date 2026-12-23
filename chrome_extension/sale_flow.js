@@ -177,7 +177,7 @@ async function clearFlowCache() {
   // Several catch layers report the same failure: clear once, not 2-4 times in a row
   if (Date.now() - lastFlowCacheClear < 10000) return;
   lastFlowCacheClear = Date.now();
-  reportProgress('🧹 Đang xóa toàn bộ bộ nhớ đệm của Google Flow (localStorage, sessionStorage, cookies)...');
+  reportProgress('🧹 Đang xóa toàn bộ bộ nhớ đệm của Google Flow (cache, localStorage, sessionStorage, cookies, IndexedDB; giữ cookie đăng nhập)...');
   try {
     localStorage.clear();
     console.log('[Google Flow] Đã xóa localStorage');
@@ -219,6 +219,13 @@ async function clearFlowCache() {
           console.log(`[Google Flow] Đã xóa IndexedDB: ${db.name}`);
         }
       }
+    }
+  } catch (e) {}
+
+  try {
+    // Cache Storage của trang
+    if (window.caches && caches.keys) {
+      for (const k of await caches.keys()) await caches.delete(k);
     }
   } catch (e) {}
 
@@ -438,14 +445,29 @@ async function handleFlowVideoExecution(payload) {
       try {
         await prepareSceneForVideo(scene, label, payload, baseImageObj);
         const snapshot = await submitPrompt(label, scene.promptText, 'video');
-        const videoData = await extractRenderedVideo(snapshot, label);
         // The newest media is not necessarily this scene's (e.g. a slow render from an earlier attempt finishing
         // now): never save a video whose prompt clearly belongs to another scene
-        const check = matchCardToScene({}, videoData, [scene]);
-        if (check && check.scene === null) {
-          throw new Error(`${label}: video vừa lấy được là của cảnh ${check.otherIndex}, không phải cảnh ${scene.index}. Không lưu để tránh sai thứ tự.`);
+        const readOwnVideo = async () => {
+          const data = await extractRenderedVideo(snapshot, label);
+          const check = matchCardToScene({}, data, [scene]);
+          if (check && check.scene === null) {
+            throw new Error(`${label}: video vừa lấy được là của cảnh ${check.otherIndex}, không phải cảnh ${scene.index}. Không lưu để tránh sai thứ tự.`);
+          }
+          return data;
+        };
+        let videoData = await readOwnVideo();
+        // Video đã tạo xong (đã tốn lượt): lưu lỗi thì mở lại video lấy link mới, thử thêm 2 lần chứ không bỏ
+        for (let saveTry = 1; ; saveTry++) {
+          try {
+            await saveSceneClip(payload.slug, scene, videoData, label);
+            break;
+          } catch (saveErr) {
+            if (saveTry >= 3 || /đã được lưu cho cảnh|đã bị loại|HTTP 409/i.test(saveErr.message)) throw saveErr;
+            reportProgress(`⚠️ ${saveErr.message}. Mở lại video trên Flow để lấy link mới (lần ${saveTry + 1}/3)...`);
+            await sleep(3000);
+            videoData = await readOwnVideo();
+          }
         }
-        await saveSceneClip(payload.slug, scene, videoData, label);
         generatedVideos.push({ index: scene.index, url: videoData.url, base64: videoData.base64 });
         reportProgress(`✓ ${label}: hoàn tất tạo và lưu video clip_0${scene.index}.mp4!`);
       } catch (err) {
@@ -479,6 +501,25 @@ async function handleFlowVideoExecution(payload) {
   }
 }
 
+function uploadSnapshotNow() {
+  const FV = globalThis.SuperToolFlowVideo;
+  return FV && FV.uploadSnapshot ? FV.uploadSnapshot() : new Set();
+}
+
+// Chờ ảnh vừa gắn vào khung nhập được Flow tải lên đủ 100% rồi mới cho bấm tạo video.
+// appearSeconds: chờ bấy nhiêu giây cho thẻ "…%" hiện ra (ảnh có sẵn trong thư viện thì không có thẻ này).
+async function ensureUploadFinished(snapshot, label, appearSeconds = 4) {
+  const FV = globalThis.SuperToolFlowVideo;
+  if (!FV || !FV.waitForUploads) {
+    for (let i = 0; i < 60 && /đang tải lên|uploading/i.test(document.body.innerText || ''); i++) await sleep(1000);
+    return;
+  }
+  const done = await FV.waitForUploads({ snapshot, label, report: reportProgress, maxSeconds: 240, appearSeconds });
+  if (!done) {
+    throw new Error(`${label}: Flow tải ảnh lên quá 240 giây vẫn chưa xong (mạng chậm?). Dừng để không bấm tạo khi ảnh chưa lên đủ.`);
+  }
+}
+
 // Clear the composer, switch to video/frames mode and put the base image into the "Bắt đầu" slot
 async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
   const vs = payload.videoSettings || {};
@@ -486,6 +527,9 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
   reportProgress(`${label}: chuẩn bị tạo video (${ingredients ? 'Thành phần: ảnh làm thành phần' : 'Khung hình: ảnh làm khung bắt đầu'})...`);
   await dismissOverlays();
   await configureFlowSettings('video', payload.videoModel, payload.aspectRatio || '9:16', vs);
+
+  // Thẻ % đang có trước khi dán ảnh (vd video cảnh trước đang render): không phải ảnh của cảnh này
+  const uploadSnap = uploadSnapshotNow();
 
   // Chế độ Thành phần: ảnh nhân vật được đính kèm vào khung nhập như 1 thành phần (không có khung bắt đầu)
   if (ingredients) {
@@ -497,6 +541,7 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
       dumpFlowDom(`Không gắn được base_image làm thành phần (${label})`);
       throw new Error(`${label}: không gắn được base_image làm thành phần. Dừng để không tạo video chỉ từ prompt!`);
     }
+    await ensureUploadFinished(uploadSnap, label);
     reportProgress(`✓ ${label}: đã gắn base_image làm thành phần`);
     return;
   }
@@ -504,6 +549,7 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
   // If start frame already has base_image attached (e.g. from previous scene), retain it
   if (hasStartFrameAttached()) {
     reportProgress(`${label}: khung bắt đầu đã có sẵn base_image, tiếp tục`);
+    await ensureUploadFinished(uploadSnap, label, 1);
     return;
   }
 
@@ -521,8 +567,13 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
   // Strategy 1 (Primary - as user requested: paste base_image directly into Flow)
   const pastedOk = await pasteBaseImageToStartFrame(file, label);
   if (pastedOk || hasStartFrameAttached()) {
-    reportProgress(`✓ ${label}: đã gắn base_image vào khung bắt đầu qua paste!`);
-    return;
+    // Khung đã hiện ảnh ngay khi dán, nhưng Flow còn đang tải ảnh lên (thẻ "6%"): bấm tạo lúc này sẽ "Không thành công"
+    await ensureUploadFinished(uploadSnap, label);
+    if (hasStartFrameAttached()) {
+      reportProgress(`✓ ${label}: đã gắn base_image vào khung bắt đầu qua paste!`);
+      return;
+    }
+    reportProgress(`⚠️ ${label}: tải ảnh lên xong thì khung bắt đầu bị trống, thử cách khác...`);
   }
 
   // Strategy 2 (Fallback): Select newest image from library
@@ -534,6 +585,7 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
     reportProgress(`${label}: chọn ảnh mới nhất gặp sự cố: ${e.message}`);
   }
   if (framed || hasStartFrameAttached()) {
+    await ensureUploadFinished(uploadSnap, label, 2);
     reportProgress(`✓ ${label}: đã gắn base_image vào khung bắt đầu từ thư viện!`);
     return;
   }
@@ -542,6 +594,7 @@ async function prepareSceneForVideo(scene, label, payload, baseImageObj) {
   reportProgress(`${label}: không chọn được ảnh trong thư viện, tải base_image.png lên làm khung bắt đầu...`);
   const uploadedOk = await uploadStartFrame(file, scene.index);
   if (uploadedOk || hasStartFrameAttached()) {
+    await ensureUploadFinished(uploadSnap, label);
     reportProgress(`✓ ${label}: đã tải base_image lên làm khung bắt đầu!`);
     return;
   }
@@ -561,12 +614,46 @@ async function saveSceneClip(slug, scene, videoData, label) {
   if (key && usedVideoKeys.has(key)) {
     throw new Error(`${label}: video này đã được lưu cho cảnh khác, không dùng lại.`);
   }
-  try {
-    await uploadClipViaExtension(slug, scene.index, videoData.url || videoData.base64, key);
-  } catch (e) {
-    throw new Error(`${label}: không lưu được clip về máy: ${e.message}`);
+  // 1. Đường dẫn video (extension tải), 2. dữ liệu video đọc ngay trong trang (blob:, hoặc link cho phép đọc)
+  const sources = [];
+  if (videoData.url && !/^blob:/i.test(videoData.url)) sources.push(() => videoData.url);
+  if (videoData.base64) sources.push(() => videoData.base64);
+  if (videoData.url && !videoData.base64) {
+    sources.push(async () => {
+      const b64 = await fetchVideoInPage(videoData.url);
+      if (b64) videoData.base64 = b64;
+      return b64;
+    });
   }
-  if (key) usedVideoKeys.add(key);
+  let lastErr = null;
+  for (const getSource of sources) {
+    let src = null;
+    try { src = await getSource(); } catch (e) { lastErr = e; }
+    if (!src) continue;
+    try {
+      await uploadClipViaExtension(slug, scene.index, src, key);
+      if (key) usedVideoKeys.add(key);
+      return;
+    } catch (e) {
+      lastErr = e;
+      // Server từ chối (video đã là clip của cảnh khác): thử nguồn khác cũng vậy
+      if (/HTTP 409|đã được lưu cho cảnh|đã bị loại/i.test(e.message)) break;
+      reportProgress(`${label}: ⚠️ lưu clip chưa được (${e.message}), thử cách khác...`);
+    }
+  }
+  throw new Error(`${label}: không lưu được clip về máy: ${lastErr ? lastErr.message : 'không có nguồn video đọc được'}`);
+}
+
+// Đọc video ngay trong trang (blob: của trang, hoặc link cho phép đọc chéo) → base64
+async function fetchVideoInPage(url) {
+  try {
+    const resp = await fetch(url, /^blob:/i.test(url) ? {} : { credentials: 'include' });
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    return blob && blob.size > 10000 ? await blobToBase64(blob) : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 // Flow videos already saved as a clip of this product. Seeded from the server (payload.usedVideoKeys, from
@@ -738,13 +825,13 @@ async function monitorAndCollectParallelVideos(slug, scenes, snapshot, existingS
       }
 
       if (bestScene) {
-        processedCardSrcs.add(card.src);
-        const idx = remainingScenes.indexOf(bestScene);
-        if (idx !== -1) remainingScenes.splice(idx, 1);
-
         const label = `Cảnh ${bestScene.index}/3 (video)`;
         try {
           await saveSceneClip(slug, bestScene, data, label);
+          // Chỉ đánh dấu xong khi đã lưu được: lưu lỗi (vd "Failed to fetch") thì lượt quét sau mở lại thẻ, lấy link mới
+          processedCardSrcs.add(card.src);
+          const idx = remainingScenes.indexOf(bestScene);
+          if (idx !== -1) remainingScenes.splice(idx, 1);
           if (sig) savedVideoSignatures.add(sig);
           savedScenes.set(bestScene.index, { index: bestScene.index, url: data.url, base64: data.base64 });
           const matchMethod = matchScore >= 8 ? `Khớp chuẩn xác (điểm: ${matchScore})` : `Khớp theo vị trí tạo trong Flow (Cảnh ${bestScene.index})`;
@@ -1424,11 +1511,26 @@ async function closeSettingsPopover(chip) {
   }
 }
 
+// Cài đặt video đã đặt thành công trong dự án này (key = model + tỉ lệ + cài đặt video)
+let lastVideoConfig = null;
+const videoConfigKey = (modelName, aspectRatio, videoSettings) => JSON.stringify([location.pathname, modelName || '', aspectRatio, videoSettings || {}]);
+
 // videoSettings (chỉ mode 'video', từ tool): { mode: 'frames'|'ingredients', resolution: '720p', seconds: 8 }
 async function configureFlowSettings(mode, modelName, aspectRatio = '9:16', videoSettings = null) {
   try {
     await handleConsentDialogs();
     let chip = findSettingsChip();
+    // Cảnh 2, 3 cùng dự án: Flow giữ nguyên cài đặt của cảnh trước. Chip vẫn báo "Video · … ▯ x1" đúng tỉ lệ thì
+    // không mở lại bảng (mở lại sau khi vừa gửi lệnh hay hụt, rồi báo "không thấy tab Video")
+    const FVq = globalThis.SuperToolFlowVideo;
+    const want = aspectRatio === '16:9' ? '16:9' : '9:16';
+    if (mode === 'video' && chip && FVq && lastVideoConfig === videoConfigKey(modelName, want, videoSettings)) {
+      const c = FVq.readChip(chip);
+      if (/video/i.test(c.text || '') && c.count === 1 && (!c.ratio || c.ratio === want)) {
+        reportProgress(`Cài đặt Flow (video): giữ nguyên như cảnh trước (${c.text})`);
+        return;
+      }
+    }
     if (!chip) {
       // Flow might be in "Tác nhân" (Agent) mode or show the "Cài đặt" / tune icon button
       const promptInput = findPromptInput();
@@ -1482,6 +1584,21 @@ async function configureFlowSettings(mode, modelName, aspectRatio = '9:16', vide
       pop = findSettingsPopover(chip);
     }
     pop = pop || document;
+
+    // Bảng VIDEO khác bảng ảnh (2 nút 16:9 | 9:16 có icon dính chữ, model riêng): dùng bộ cài đặt riêng của video
+    const FV = globalThis.SuperToolFlowVideo;
+    if (mode === 'video' && FV && FV.configureVideoPopover) {
+      const res = await FV.configureVideoPopover({
+        chip, fallbackPop: pop === document ? null : pop, model: modelName, aspectRatio: want, settings: videoSettings, report: reportProgress
+      });
+      await closeSettingsPopover(chip);
+      const chipNow = FV.readChip(findSettingsChip() || chip);
+      if (chipNow.ratio && chipNow.ratio !== want) reportProgress(`⚠️ Chip cài đặt vẫn báo tỉ lệ ${chipNow.ratio} (cần ${want})`);
+      if (chipNow.count && chipNow.count !== 1) reportProgress(`⚠️ Chip cài đặt vẫn báo số lượng x${chipNow.count} (cần x1)`);
+      if (!res.modelOk && modelName) reportProgress(`⚠️ Chưa chọn được model video "${modelName}", Flow sẽ dùng model đang chọn`);
+      lastVideoConfig = res.modelOk && res.ratioOk && res.countOk ? videoConfigKey(modelName, want, videoSettings) : null;
+      return;
+    }
 
     const pick = async (label, regex) => {
       const el = findClickable(regex, chip, pop);
@@ -2536,7 +2653,19 @@ async function waitForRender(kind, snapshot, label) {
 // Media Snapshot & Extraction
 // ---------------------------------------------------------------------------
 function mediaSnapshot(kind) {
-  return new Set(Array.from(document.querySelectorAll(kind === 'image' ? 'img' : 'video, img')).map(el => el.currentSrc || el.src || ''));
+  const snap = new Set(Array.from(document.querySelectorAll(kind === 'image' ? 'img' : 'video, img')).map(el => el.currentSrc || el.src || ''));
+  // Thẻ video đang có (theo phần tử): link ảnh thu nhỏ của Flow có thể đổi (link ký tên làm mới), nên chỉ so link thì
+  // thẻ CŨ bị tưởng là video mới → lưu nhầm video cảnh khác (sai thứ tự)
+  if (kind === 'video') snap.cardContainers = new Set(getAllVideoCards().map(c => c.container));
+  return snap;
+}
+
+// Thẻ video tạo SAU snapshot: phần tử thẻ mới VÀ link mới; theo thứ tự trên trang (Flow xếp mới nhất lên đầu)
+function newVideoCardsSince(snapshot) {
+  if (!snapshot || !snapshot.cardContainers) return videoCards(snapshot);
+  return getAllVideoCards().filter(c =>
+    !snapshot.cardContainers.has(c.container) && !snapshot.has(c.src) &&
+    !Array.from(snapshot.cardContainers).some(old => old.contains(c.container) || c.container.contains(old)));
 }
 
 function newMedia(kind, snapshot) {
@@ -2559,28 +2688,23 @@ function newMedia(kind, snapshot) {
   return fresh;
 }
 
+// Video của lệnh vừa gửi = thẻ video MỚI duy nhất so với snapshot chụp ngay trước khi bấm tạo. Không lấy <video> đang
+// phát trên trang (rê chuột qua thẻ cũ cũng làm Flow phát video cũ) và không đoán theo vị trí.
 async function extractRenderedVideo(snapshot, label) {
   await switchToVideosTab();
-  const fresh = newMedia('video', snapshot);
-  const realVideos = fresh.filter(m => !m.isCard);
-  const cards = videoCards(snapshot);
-
-  if (realVideos.length > 0) {
-    const target = realVideos[realVideos.length - 1];
-    return { url: target.src, base64: null };
+  let cards = newVideoCardsSince(snapshot);
+  for (let i = 0; i < 15 && !cards.length; i++) {
+    await sleep(1000);
+    cards = newVideoCardsSince(snapshot);
   }
+  if (!cards.length) throw new Error(`${label}: không tìm thấy thẻ video mới vừa render trên Google Flow`);
+  if (cards.length > 1) reportProgress(`${label}: ⚠️ có ${cards.length} thẻ video mới, lấy thẻ mới nhất (đầu danh sách)`);
 
   for (const card of cards) {
     const data = await openCardAndReadVideo(card, label);
     if (data && (data.url || data.base64)) return data;
   }
-
-  const downloadA = document.querySelector('a[download], a[href*=".mp4"]');
-  if (downloadA && downloadA.href) {
-    return { url: downloadA.href, base64: null };
-  }
-
-  throw new Error(`${label}: không tìm thấy video vừa render trên Google Flow`);
+  throw new Error(`${label}: mở thẻ video mới nhưng không đọc được video`);
 }
 
 async function openCardAndReadVideo(card, label) {

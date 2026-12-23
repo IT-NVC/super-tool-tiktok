@@ -636,6 +636,35 @@ async function configureFlowSettings(mode, modelName, videoSettings = null) {
 
     const getPop = () => findSettingsPopover(chip) || pop;
 
+    const closePopover = async () => {
+      pressEscape();
+      await sleep(500);
+      if (findClickable(/^x4$/i, chip)) {
+        const liveChip = findSettingsChip() || chip;
+        liveChip.click();
+        await sleep(500);
+      }
+      if (findClickable(/^x4$/i, chip)) {
+        const liveChip = findSettingsChip() || chip;
+        realClick(liveChip);
+        await sleep(500);
+      }
+    };
+
+    // Bảng VIDEO khác bảng ảnh (2 nút 16:9 | 9:16 có icon dính chữ, model riêng): dùng bộ cài đặt riêng của video
+    const FV = globalThis.SuperToolFlowVideo;
+    if (mode === 'video' && FV && FV.configureVideoPopover) {
+      const res = await FV.configureVideoPopover({
+        chip, fallbackPop: pop === document ? null : pop, model: modelName, aspectRatio: '9:16', settings: videoSettings, report: reportProgress
+      });
+      await closePopover();
+      const chipNow = FV.readChip(findSettingsChip() || chip);
+      if (chipNow.ratio && chipNow.ratio !== '9:16') reportProgress(`⚠️ Chip cài đặt vẫn báo tỉ lệ ${chipNow.ratio} (cần 9:16)`);
+      if (chipNow.count && chipNow.count !== 1) reportProgress(`⚠️ Chip cài đặt vẫn báo số lượng x${chipNow.count} (cần x1)`);
+      if (!res.modelOk && modelName) reportProgress(`⚠️ Chưa chọn được model video "${modelName}", Flow sẽ dùng model đang chọn`);
+      return;
+    }
+
     // Icon ligature names are glued to the label ("addDự án mới", "apps_spark_2Công cụ"), so never require a space before it
     const pick = async (label, regex) => {
       const el = findClickable(regex, chip, getPop());
@@ -744,19 +773,7 @@ async function configureFlowSettings(mode, modelName, videoSettings = null) {
       await globalThis.SuperToolFlowVideo.applyAfterModel(getPop, chip, videoSettings, reportProgress);
     }
 
-    // Close the popover
-    pressEscape();
-    await sleep(500);
-    if (findClickable(/^x4$/i, chip)) {
-      const liveChip = findSettingsChip() || chip;
-      liveChip.click();
-      await sleep(500);
-    }
-    if (findClickable(/^x4$/i, chip)) {
-      const liveChip = findSettingsChip() || chip;
-      realClick(liveChip);
-      await sleep(500);
-    }
+    await closePopover();
   } catch (e) {
     console.warn('[Google Flow] Lỗi cấu hình cài đặt:', e);
     reportProgress(`⚠️ Lỗi cấu hình cài đặt Flow (${mode}): ${e.message}`);
@@ -1541,6 +1558,17 @@ async function generateSceneVideo(scene, image, isFirst, videoSettings = {}) {
   // The previous scene's start frame may still be attached: reset the composer first
   await clearComposer(label);
 
+  // Thẻ % đang có trước khi gắn ảnh không phải ảnh của cảnh này
+  const FV = globalThis.SuperToolFlowVideo;
+  const uploadSnap = FV && FV.uploadSnapshot ? FV.uploadSnapshot() : new Set();
+  // Ảnh hiện trong khung ngay khi dán nhưng Flow còn đang tải lên ("6%"): bấm tạo lúc đó sẽ "Không thành công"
+  const ensureUploaded = async (appearSeconds = 4) => {
+    if (!FV || !FV.waitForUploads) return;
+    if (!(await FV.waitForUploads({ snapshot: uploadSnap, label, report: reportProgress, maxSeconds: 240, appearSeconds }))) {
+      throw new Error(`${label}: Flow tải ảnh lên quá 240 giây vẫn chưa xong (mạng chậm?). Dừng để không bấm tạo khi ảnh chưa lên đủ.`);
+    }
+  };
+
   // Chế độ Thành phần: ảnh của cảnh được đính kèm vào khung nhập như 1 thành phần (không có khung "Bắt đầu")
   if (videoSettings.mode === 'ingredients') {
     const file = base64ToFile(image.base64, `ugc_${Date.now()}_scene_0${scene.index}.png`, 'image/png');
@@ -1548,6 +1576,7 @@ async function generateSceneVideo(scene, image, isFirst, videoSettings = {}) {
       dumpFlowDom(`Không gắn được ảnh cảnh làm thành phần (${label})`);
       throw new Error(`${label}: không gắn được ảnh của cảnh làm thành phần. Dừng để không tạo video chỉ từ prompt.`);
     }
+    await ensureUploaded();
     const snap = await submitPrompt(label, scene.videoPrompt, 'video');
     return extractRenderedVideo(snap, label);
   }
@@ -1569,6 +1598,7 @@ async function generateSceneVideo(scene, image, isFirst, videoSettings = {}) {
       throw new Error(`${label}: không gắn được ảnh vừa tạo vào khung "Bắt đầu" (xem log phía trên). Dừng để không tạo video chỉ từ prompt.`);
     }
   }
+  await ensureUploaded(framed ? 2 : 4);
 
   const snapshot = await submitPrompt(label, scene.videoPrompt, 'video');
   return extractRenderedVideo(snapshot, label);
