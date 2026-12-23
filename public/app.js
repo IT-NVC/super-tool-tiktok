@@ -452,55 +452,102 @@ $('#acc-import').addEventListener('click', run(async () => {
 $('#acc-check-all').addEventListener('click', run(() => api('POST', '/api/accounts/check-all')));
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Cài đặt
+// Cài đặt: panel trái chọn mục, bên phải là các nhóm cài đặt của mục đó. Mọi mục có sẵn trong trang (chỉ ẩn / hiện) nên
+// "Lưu cài đặt" lưu thay đổi của mọi mục cùng lúc.
+// Trường: [khoá, nhãn, kiểu, giải thích (hiện dưới ô), { when }]; when(v): chỉ hiện trường khi đúng, v(khoá) = giá trị đang
+// sửa của trường khác trong cùng mục.
 // ---------------------------------------------------------------------------------------------------------------------
-const SETTINGS_SCHEMA = [
-  { title: 'Chung', fields: [
-    ['pipeline_ahead', 'Số sản phẩm gối đầu (0–9)', 'number', 'Bao nhiêu sản phẩm được làm trước (0 = tuần tự hẳn): mỗi tính năng làm cùng lúc tối đa (số này + 1) sản phẩm. ChatGPT / tạo ảnh vẫn mỗi bước 1 sản phẩm một lúc. Video Muse: các sản phẩm tạo video CÙNG LÚC, mỗi sản phẩm 1 tài khoản Muse riêng; hết tài khoản rảnh thì sản phẩm sau chờ. Video Google Flow vẫn 1 sản phẩm một lúc.'],
-    ['muse_scene_timeout_min', 'Thời gian chờ 1 video Muse (phút)', 'number'],
-    ['muse_network', 'Mạng cho Muse', 'select:proxy=Proxy có sẵn (riêng từng tài khoản / proxy chung)|vpn=VPN ngoài (ExpressVPN, NordVPN… bật trên máy)', 'VPN ngoài: tool bỏ qua mọi proxy, Muse đi qua mạng của máy.'],
-    ['muse_countries', 'Quốc gia cho phép (mã 2 chữ, vd US, JP; trống = không kiểm tra)', 'text', 'Trước mỗi video tool xem Muse ra Internet từ nước nào; khác danh sách (VPN chưa bật/rớt, proxy sai nước) thì không gửi cho Muse.'],
-    ['muse_proxy', 'Proxy chung cho Muse (tài khoản không đặt proxy riêng dùng proxy này; trống = đi thẳng)', 'text', 'http://user:pass@host:port, host:port:user:pass hoặc socks5://host:port. Chỉ Muse đi qua proxy; ChatGPT và Google Flow trên Chrome không bị ảnh hưởng.'],
-    ['headless', 'Chạy Muse ẩn (không hiện cửa sổ)', 'bool'],
-    ['notify', 'Thông báo Windows khi xong / dừng', 'bool'],
-    ['chrome_profile', 'Profile Chrome', 'text', 'Tên hoặc thư mục profile Chrome đã đăng nhập ChatGPT + Google Flow (start_tool.bat dùng).'],
-    ['port', 'Cổng server (cần khởi động lại)', 'number']
+const SETTINGS_SECTIONS = [
+  { id: 'general', nav: 'Hệ thống', icon: '⚙️', title: 'Chung', desc: 'Gối đầu, thông báo, Chrome, cổng', groups: [
+    { title: 'Chạy', fields: [
+      ['pipeline_ahead', 'Số sản phẩm gối đầu (0–9)', 'number', 'Bao nhiêu sản phẩm được làm trước (0 = tuần tự hẳn): mỗi tính năng làm cùng lúc tối đa (số này + 1) sản phẩm. ChatGPT / tạo ảnh vẫn mỗi bước 1 sản phẩm một lúc. Video Muse: các sản phẩm tạo video CÙNG LÚC, mỗi sản phẩm 1 tài khoản Muse riêng; hết tài khoản rảnh thì sản phẩm sau chờ. Video Google Flow vẫn 1 sản phẩm một lúc.'],
+      ['notify', 'Thông báo Windows', 'bool', 'Báo khi một tính năng chạy xong hoặc dừng vì lỗi.']
+    ] },
+    { title: 'Chrome & server', fields: [
+      ['chrome_profile', 'Profile Chrome', 'text', 'Tên hoặc thư mục profile Chrome đã đăng nhập ChatGPT + Google Flow (start_tool.bat dùng).'],
+      ['port', 'Cổng server', 'number', 'Đổi cổng cần khởi động lại tool.']
+    ] }
   ] },
-  { title: 'Video Sale', prefix: 'sale', fields: [
-    ['content_dir', 'Thư mục ảnh content', 'text'],
-    ['product_dir', 'Thư mục ảnh sản phẩm', 'text'],
-    ['output_dir', 'Thư mục kết quả', 'text'],
-    ['chatgpt_content_urls', 'Link chat ChatGPT viết content (mỗi dòng 1 link, xoay vòng)', 'lines'],
-    ['chatgpt_motion_url', 'Link chat ChatGPT viết motion', 'text'],
-    ['content_prompt', 'Prompt content', 'textarea'],
-    ['content_max_syllables', 'Số âm tiết tối đa mỗi đoạn (trống = tự tính)', 'text'],
-    ['default_image_prompt', 'Prompt ảnh nhân vật mặc định (sản phẩm chưa chọn riêng)', 'ipdefault'],
-    ['motion_prompt_prefix', 'Thêm vào đầu prompt motion', 'textarea'],
-    ['motion_prompt_suffix', 'Thêm vào cuối prompt motion', 'textarea'],
-    ['flow_url', 'Link Google Flow', 'text'],
-    ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
-    ['flow_parallel_videos', 'Flow: gửi cả 3 cảnh rồi chờ cùng lúc', 'bool'],
-    ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
-    ['museai_clip_seconds', 'Độ dài 1 clip Muse (giây; Flow luôn 8 giây)', 'number'],
-    ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
-    ['merge_video', 'Ghép video cuối', 'bool'],
-    ['normalize_output', 'Chuẩn hoá video cuối (encode lại)', 'bool']
+  { id: 'muse', nav: 'Hệ thống', icon: '🎬', title: 'Muse AI', desc: 'Chờ video, chạy ẩn, proxy / VPN', groups: [
+    { title: 'Tạo video', fields: [
+      ['muse_scene_timeout_min', 'Thời gian chờ 1 video (phút)', 'number', 'Quá thời gian này mà Muse chưa trả video: ghi lỗi cho tài khoản đang dùng rồi chuyển sang tài khoản khác.'],
+      ['headless', 'Chạy Muse ẩn', 'bool', 'Không hiện cửa sổ trình duyệt Muse khi tạo video.']
+    ] },
+    { title: 'Mạng', fields: [
+      ['muse_network', 'Mạng cho Muse', 'select:proxy=Proxy có sẵn (riêng từng tài khoản / proxy chung)|vpn=VPN ngoài (ExpressVPN, NordVPN… bật trên máy)'],
+      ['muse_countries', 'Quốc gia cho phép', 'text', 'Mã 2 chữ cái, vd US, JP; trống = không kiểm tra. Trước mỗi video tool xem Muse ra Internet từ nước nào; khác danh sách (VPN chưa bật / rớt, proxy sai nước) thì không gửi cho Muse.'],
+      ['muse_proxy', 'Proxy chung', 'text', 'Cho tài khoản không đặt proxy riêng; trống = đi thẳng. Dạng http://user:pass@host:port, host:port:user:pass hoặc socks5://host:port. Chỉ Muse đi qua proxy; ChatGPT và Google Flow trên Chrome không bị ảnh hưởng.', { when: v => v('muse_network') !== 'vpn' }]
+    ] }
   ] },
-  { title: 'Video Review', prefix: 'review', fields: [
-    ['input_dir', 'Thư mục đầu vào', 'text'],
-    ['output_dir', 'Thư mục kết quả', 'text'],
-    ['flow_url', 'Link Google Flow', 'text'],
-    ['flow_image_model', 'Model ảnh Flow (trống = mặc định)', 'text'],
-    ['museai_model', 'Model video Muse (trống = mặc định)', 'text'],
-    ['default_reviewer_model', 'Model nhân vật mặc định (sản phẩm chưa chọn riêng)', 'rvdefault', 'Ảnh người mẫu gửi kèm cho ChatGPT và Google Flow. Thêm / đổi model ở thẻ "Model nhân vật" bên dưới.'],
-    ['broll_enabled', 'Có B-roll', 'bool'],
-    ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (video cảnh tự chèn)|overlay=Video B-roll riêng chèn lên'],
-    ['default_image_prompt', 'Prompt ảnh nhân vật mặc định (sản phẩm chưa chọn riêng)', 'ipdefault'],
-    ['scene_decor', 'Trang trí theo mùa (tuỳ chọn)', 'text'],
-    ['max_retries_per_step', 'Số lần thử lại mỗi bước (không áp dụng bước video)', 'number'],
-    ['merge_video', 'Ghép video cuối', 'bool']
-  ] }
+  { id: 'sale', nav: 'Tính năng', prefix: 'sale', icon: '🛒', title: 'Video Sale', desc: 'Thư mục, ChatGPT, Flow, Muse, ghép video', groups: [
+    { title: 'Thư mục', fields: [
+      ['content_dir', 'Ảnh content', 'text'],
+      ['product_dir', 'Ảnh sản phẩm', 'text', 'Ghép cặp với ảnh content theo tên file.'],
+      ['output_dir', 'Kết quả', 'text']
+    ] },
+    { title: 'ChatGPT', fields: [
+      ['chatgpt_content_urls', 'Link chat viết content', 'lines', 'Mỗi dòng 1 link, dùng xoay vòng.'],
+      ['chatgpt_motion_url', 'Link chat viết motion', 'text'],
+      ['content_prompt', 'Prompt content', 'textarea'],
+      ['content_max_syllables', 'Số âm tiết tối đa mỗi đoạn', 'text', 'Trống = tự tính.']
+    ] },
+    { title: 'Ảnh nhân vật & motion', fields: [
+      ['default_image_prompt', 'Prompt ảnh mặc định', 'ipdefault', 'Cho sản phẩm chưa chọn prompt riêng.'],
+      ['motion_prompt_prefix', 'Thêm vào đầu prompt motion', 'textarea'],
+      ['motion_prompt_suffix', 'Thêm vào cuối prompt motion', 'textarea']
+    ] },
+    { title: 'Google Flow', fields: [
+      ['flow_url', 'Link Google Flow', 'text'],
+      ['flow_image_model', 'Model ảnh', 'text', 'Trống = mặc định của Flow.'],
+      ['flow_parallel_videos', 'Gửi cả 3 cảnh rồi chờ cùng lúc', 'bool', 'Khi tạo video bằng Google Flow.']
+    ] },
+    { title: 'Muse AI', fields: [
+      ['museai_model', 'Model video', 'text', 'Trống = mặc định của Muse.'],
+      ['museai_clip_seconds', 'Độ dài 1 clip (giây)', 'number', 'Google Flow luôn 8 giây.']
+    ] },
+    { title: 'Chạy & ghép video', fields: [
+      ['max_retries_per_step', 'Số lần thử lại mỗi bước', 'number', 'Không áp dụng cho bước video.'],
+      ['merge_video', 'Ghép video cuối', 'bool'],
+      ['normalize_output', 'Chuẩn hoá video cuối', 'bool', 'Encode lại video cuối sau khi ghép.', { when: v => v('merge_video') }]
+    ] }
+  ] },
+  { id: 'review', nav: 'Tính năng', prefix: 'review', icon: '⭐', title: 'Video Review', desc: 'Thư mục, nhân vật, Flow, Muse, B-roll', groups: [
+    { title: 'Thư mục', fields: [
+      ['input_dir', 'Đầu vào', 'text', 'Mỗi thư mục con (hoặc mỗi ảnh lẻ) là 1 sản phẩm.'],
+      ['output_dir', 'Kết quả', 'text']
+    ] },
+    { title: 'Nhân vật & bối cảnh', fields: [
+      ['default_reviewer_model', 'Model nhân vật mặc định', 'rvdefault', 'Ảnh người mẫu gửi kèm cho ChatGPT và Google Flow, cho sản phẩm chưa chọn model riêng.'],
+      ['default_image_prompt', 'Prompt ảnh mặc định', 'ipdefault', 'Cho sản phẩm chưa chọn prompt riêng.'],
+      ['scene_decor', 'Trang trí theo mùa', 'text', 'Tuỳ chọn: ChatGPT trang trí bối cảnh cửa hàng của 3 cảnh thoại theo mô tả này.']
+    ] },
+    { title: 'Google Flow & Muse AI', fields: [
+      ['flow_url', 'Link Google Flow', 'text'],
+      ['flow_image_model', 'Model ảnh Flow', 'text', 'Trống = mặc định của Flow.'],
+      ['museai_model', 'Model video Muse', 'text', 'Trống = mặc định của Muse.']
+    ] },
+    { title: 'B-roll & ghép video', fields: [
+      ['broll_enabled', 'Có B-roll', 'bool'],
+      ['broll_mode', 'Kiểu B-roll', 'select:in_scene=Trong cảnh (video cảnh tự chèn)|overlay=Video B-roll riêng chèn lên', '', { when: v => v('broll_enabled') }],
+      ['merge_video', 'Ghép video cuối', 'bool'],
+      ['max_retries_per_step', 'Số lần thử lại mỗi bước', 'number', 'Không áp dụng cho bước video.']
+    ] }
+  ] },
+  { id: 'prompts', nav: 'Nhân vật', icon: '📝', title: 'Prompt ảnh nhân vật', desc: 'Nhiều prompt, chọn theo sản phẩm', bodyId: 'ip-card',
+    count: () => ($('#ip-list') ? readPromptLibrary().length : promptList().length),
+    intro: 'Mỗi mục là 1 prompt đầy đủ. <b>Video Sale</b>: prompt được chọn thay hẳn prompt gửi Google Flow để tạo ảnh nhân vật. ' +
+      '<b>Video Review</b>: prompt được chọn gửi cho ChatGPT làm mô tả nhân vật + bối cảnh bắt buộc khi viết kịch bản 3 cảnh. ' +
+      'Chọn prompt mặc định ở mục Video Sale / Video Review, chọn riêng trên thẻ sản phẩm, hoặc tích nhiều sản phẩm rồi gán 1 lần. Bấm <b>Lưu cài đặt</b> sau khi sửa.' },
+  { id: 'models', nav: 'Nhân vật', icon: '🧑', title: 'Model nhân vật', desc: 'Ảnh người mẫu cho Video Review', bodyId: 'rv-card',
+    count: () => modelList().length,
+    intro: 'Ảnh người mẫu (reviewer) gửi kèm cho ChatGPT viết kịch bản và Google Flow tạo ảnh, để giữ đúng 1 nhân vật xuyên suốt các cảnh. ' +
+      'Mỗi ảnh là 1 model. Chọn <b>Model nhân vật mặc định</b> ở mục Video Review, chọn riêng trên thẻ sản phẩm, hoặc tích nhiều sản phẩm rồi gán 1 lần. ' +
+      'Thêm / đổi tên / đổi ảnh / xoá ở đây <b>được lưu ngay</b>.' },
+  // Nhật ký: phần thân có sẵn trong index.html (#log-system), không vẽ lại khi vẽ lại cài đặt
+  { id: 'logs', nav: 'Khác', icon: '📜', title: 'Nhật ký hệ thống', desc: 'Server, extension, lỗi', static: true }
 ];
+const settingsFields = () => SETTINGS_SECTIONS.flatMap(sec => (sec.groups || []).flatMap(g => g.fields.map(f => ({ sec, f }))));
+const fieldId = (sec, key) => `set-${sec.prefix || 'g'}-${key}`;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Prompt tạo ảnh nhân vật: danh sách nhiều prompt (Cài đặt) + chọn cho từng sản phẩm / nhiều sản phẩm
@@ -524,17 +571,14 @@ function promptItemHtml(c) {
 
 const newPromptId = () => `img_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
-function renderPromptLibrary() {
-  const card = document.createElement('div');
-  card.className = 'card ip-card';
-  card.innerHTML = `<h4>Prompt tạo ảnh nhân vật</h4>
-    <div class="muted ip-help">Mỗi mục là 1 prompt đầy đủ. <b>Video Sale</b>: prompt được chọn thay hẳn prompt gửi Google Flow để tạo ảnh nhân vật.
-      <b>Video Review</b>: prompt được chọn gửi cho ChatGPT làm mô tả nhân vật + bối cảnh bắt buộc khi viết kịch bản 3 cảnh.
-      Chọn prompt mặc định cho từng tính năng ở dưới, chọn riêng trên thẻ sản phẩm, hoặc tích nhiều sản phẩm rồi gán 1 lần. Bấm <b>Lưu cài đặt</b> sau khi sửa.</div>
-    <div id="ip-list">${promptList().map(promptItemHtml).join('') || '<div class="muted ip-empty">Chưa có prompt nào: Video Sale đang dùng prompt gốc, Video Review để ChatGPT tự viết.</div>'}</div>
-    <button class="btn small" id="ip-add">+ Thêm prompt</button>
-    <button class="btn small" id="ip-add-builtin" title="Thêm 1 prompt mới bắt đầu từ prompt gốc của tool để sửa">+ Thêm từ prompt gốc</button>`;
-  $('#settings-form').prepend(card);
+function renderPromptLibrary(list = promptList()) {
+  const card = $('#ip-card');
+  if (!card) return;
+  card.innerHTML = `<div id="ip-list">${list.map(promptItemHtml).join('') || '<div class="muted ip-empty">Chưa có prompt nào: Video Sale đang dùng prompt gốc, Video Review để ChatGPT tự viết.</div>'}</div>
+    <div class="toolbar"><button class="btn small" id="ip-add">+ Thêm prompt</button>
+    <button class="btn small" id="ip-add-builtin" title="Thêm 1 prompt mới bắt đầu từ prompt gốc của tool để sửa">+ Thêm từ prompt gốc</button></div>`;
+  if (card.dataset.wired) return;
+  card.dataset.wired = '1';
   const add = c => {
     const empty = card.querySelector('.ip-empty');
     if (empty) empty.remove();
@@ -543,14 +587,18 @@ function renderPromptLibrary() {
   };
   card.addEventListener('click', e => {
     const item = e.target.closest('.ip-item');
+    let changed = true;
     if (e.target.matches('[data-ip-del]')) {
       const nm = item.querySelector('.ip-name').value || 'prompt này';
-      if (confirm(`Xoá "${nm}"? Sản phẩm đang dùng sẽ về prompt mặc định (bấm Lưu cài đặt để áp dụng).`)) item.remove();
-    }
-    if (e.target.matches('[data-ip-dup]')) add({ name: `${item.querySelector('.ip-name').value} (bản sao)`, prompt: item.querySelector('.ip-prompt').value });
-    if (e.target.id === 'ip-add') add({});
-    if (e.target.id === 'ip-add-builtin') add({ name: 'Prompt gốc (sửa)', prompt: state.defaults.builtinImagePrompt || '' });
+      if (confirm(`Xoá "${nm}"? Sản phẩm đang dùng sẽ về prompt mặc định (bấm Lưu cài đặt để áp dụng).`)) item.remove(); else changed = false;
+    } else if (e.target.matches('[data-ip-dup]')) add({ name: `${item.querySelector('.ip-name').value} (bản sao)`, prompt: item.querySelector('.ip-prompt').value });
+    else if (e.target.id === 'ip-add') add({});
+    else if (e.target.id === 'ip-add-builtin') add({ name: 'Prompt gốc (sửa)', prompt: state.defaults.builtinImagePrompt || '' });
+    else changed = false;
+    if (!changed) return;
+    settingsEdits.prompts = true;
     refreshPromptSelects();
+    renderSettingsChrome();
   });
   card.addEventListener('input', e => { if (e.target.matches('.ip-name')) refreshPromptSelects(); });
 }
@@ -605,12 +653,10 @@ function reviewerItemHtml(m) {
 }
 
 function renderReviewerLibrary() {
-  let card = $('#rv-card');
-  if (!card) {
-    card = document.createElement('div');
-    card.className = 'card rv-card';
-    card.id = 'rv-card';
-    $('#settings-form').append(card);
+  const card = $('#rv-card');
+  if (!card) return;
+  if (!card.dataset.wired) {
+    card.dataset.wired = '1';
     card.addEventListener('click', e => {
       const item = e.target.closest('.rv-item');
       if (e.target.matches('[data-rv-del]')) run(() => deleteReviewer(item.dataset.rvId))();
@@ -624,11 +670,7 @@ function renderReviewerLibrary() {
     card.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.rv-name')) e.target.blur(); });
   }
   const list = modelList();
-  card.innerHTML = `<h4>Model nhân vật (Video Review)</h4>
-    <div class="muted ip-help">Ảnh người mẫu (reviewer) gửi kèm cho ChatGPT viết kịch bản và Google Flow tạo ảnh, để giữ đúng 1 nhân vật
-      xuyên suốt các cảnh. Mỗi ảnh là 1 model. Chọn <b>Model nhân vật mặc định</b> ở thẻ Video Review, chọn riêng trên thẻ sản phẩm,
-      hoặc tích nhiều sản phẩm rồi gán 1 lần. Thêm / đổi tên / đổi ảnh / xoá ở đây được lưu ngay.</div>
-    <div class="rv-grid">${list.map(reviewerItemHtml).join('') || `<div class="muted ip-empty">Chưa có model nào: sản phẩm dùng ảnh người mẫu trong thư mục của nó (file tên có "reviewer", "mau" hoặc "nguoimau"); không có ảnh thì ChatGPT tự mô tả nhân vật.</div>`}</div>
+  card.innerHTML = `<div class="rv-grid">${list.map(reviewerItemHtml).join('') || `<div class="muted ip-empty">Chưa có model nào: sản phẩm dùng ảnh người mẫu trong thư mục của nó (file tên có "reviewer", "mau" hoặc "nguoimau"); không có ảnh thì ChatGPT tự mô tả nhân vật.</div>`}</div>
     <label class="btn small rv-upload">+ Tải ảnh model (chọn được nhiều ảnh)<input type="file" id="rv-upload" accept="image/png,image/jpeg,image/webp" multiple hidden></label>
     <input type="file" id="rv-replace" accept="image/png,image/jpeg,image/webp" hidden>`;
 }
@@ -646,6 +688,7 @@ function reviewerLibraryChanged(r) {
   state.settings = r.settings;
   renderReviewerLibrary();
   refreshReviewerSelects();
+  renderSettingsChrome();
   renderProducts('review');
 }
 
@@ -704,55 +747,157 @@ async function assignReviewer(ids, choice, label) {
 
 function getPath(obj, prefix, key) { return prefix ? (obj[prefix] || {})[key] : obj[key]; }
 
+// Thay đổi chưa lưu: id các ô đã sửa (→ mục của nó) + danh sách prompt đã sửa. Vẽ lại cài đặt (vd sau khi đổi công cụ tạo
+// video ở trang tính năng) giữ nguyên các ô đang sửa; Lưu / Huỷ thay đổi xoá dấu.
+const settingsEdits = { fields: new Map(), prompts: false };
+const settingsDirty = () => settingsEdits.fields.size > 0 || settingsEdits.prompts;
+const dirtySections = () => new Set([...settingsEdits.fields.values(), ...(settingsEdits.prompts ? ['prompts'] : [])]);
+state.settingsSection = localStorage.getItem('settingsSection') || 'general';
+
+function fieldHtml(sec, [key, label, type, help]) {
+  const v = getPath(state.settings, sec.prefix, key);
+  const id = fieldId(sec, key);
+  let input;
+  if (type === 'bool') input = `<input type="checkbox" class="switch" id="${id}" ${v ? 'checked' : ''}>`;
+  else if (type === 'textarea') input = `<textarea id="${id}">${esc(v || '')}</textarea>`;
+  else if (type === 'lines') input = `<textarea id="${id}">${esc((v || []).join('\n'))}</textarea>`;
+  else if (type === 'ipdefault') input = `<div class="inline"><select id="${id}" data-ip-select="${sec.prefix}">${promptOptions(v || '', defaultSelectHead(sec.prefix))}</select><button type="button" class="btn small" data-goto="prompts">Sửa danh sách prompt</button></div>`;
+  else if (type === 'rvdefault') input = `<div class="inline"><select id="${id}" data-rv-select>${promptOptions(v || '', RV_DEFAULT_HEAD, modelList())}</select><button type="button" class="btn small" data-goto="models">Thêm / sửa model</button></div>`;
+  else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
+  else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
+  return `<div class="field" data-field="${id}"><label for="${id}">${esc(label)}</label><div class="field-input">${input}<div class="help" id="help-${id}" ${help ? '' : 'hidden'}>${esc(help || '')}</div></div></div>`;
+}
+
+function sectionHtml(sec) {
+  const body = sec.groups
+    ? sec.groups.map(g => `<div class="set-group"><h4>${esc(g.title)}</h4>${g.fields.map(f => fieldHtml(sec, f)).join('')}</div>`).join('')
+    : `<div class="set-group" id="${sec.bodyId}"></div>`;
+  return `<div class="set-section" data-sec="${sec.id}">
+    <div class="set-head"><h2>${sec.icon} ${esc(sec.title)}</h2>${sec.intro ? `<div class="muted">${sec.intro}</div>` : ''}</div>${body}</div>`;
+}
+
 function renderSettings() {
-  const s = state.settings;
-  $('#settings-form').innerHTML = SETTINGS_SCHEMA.map(group => `<div class="card"><h4>${group.title}</h4>${group.fields.map(([key, label, type, help]) => {
-    const v = getPath(s, group.prefix, key);
-    const id = `set-${group.prefix || 'g'}-${key}`;
-    let input;
-    if (type === 'bool') input = `<input type="checkbox" id="${id}" ${v ? 'checked' : ''}>`;
-    else if (type === 'textarea') input = `<textarea id="${id}">${esc(v || '')}</textarea>`;
-    else if (type === 'ipdefault') input = `<select id="${id}" data-ip-select="${group.prefix}">${promptOptions(v || '', defaultSelectHead(group.prefix))}</select>`;
-    else if (type === 'lines') input = `<textarea id="${id}">${esc((v || []).join('\n'))}</textarea>`;
-    else if (type === 'rvdefault') input = `<select id="${id}" data-rv-select>${promptOptions(v || '', RV_DEFAULT_HEAD, modelList())}</select>`;
-    else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
-    else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
-    return `<div class="field"><label for="${id}" title="${esc(help || '')}">${esc(label)}</label>${input}</div>`;
-  }).join('')}</div>`).join('');
-  renderPromptLibrary();
+  // Giữ các ô đang sửa (chưa lưu)
+  const keep = [...settingsEdits.fields.keys()].map(id => document.getElementById(id)).filter(Boolean)
+    .map(el => [el.id, el.type === 'checkbox' ? el.checked : el.value]);
+  const keepPrompts = settingsEdits.prompts && $('#ip-list') ? readPromptLibrary() : null;
+  $('#settings-form').innerHTML = SETTINGS_SECTIONS.filter(sec => !sec.static).map(sectionHtml).join('');
+  renderPromptLibrary(keepPrompts || promptList());
   renderReviewerLibrary();
+  for (const [id, v] of keep) {
+    const el = document.getElementById(id);
+    if (el.type === 'checkbox') el.checked = v; else el.value = v;
+  }
+  if (keepPrompts) refreshPromptSelects();
   const net = $('#set-g-muse_network');
   if (net) {
-    const note = document.createElement('div');
-    note.className = 'muted net-note';
-    net.closest('.field').after(note);
+    const help = $('#help-set-g-muse_network');
     const show = () => {
-      note.innerHTML = net.value === 'vpn'
-        ? 'Bật VPN trên máy trước khi chạy và điền <b>Quốc gia cho phép</b> để tool dừng khi VPN rớt. ' +
+      help.hidden = false;
+      help.innerHTML = net.value === 'vpn'
+        ? 'Tool bỏ qua mọi proxy, Muse đi qua mạng của máy. Bật VPN trên máy trước khi chạy và điền <b>Quốc gia cho phép</b> để tool dừng khi VPN rớt. ' +
           'Muốn chỉ Muse đi qua VPN (ChatGPT, Flow giữ mạng thường): trong ExpressVPN → Cài đặt → <b>Split tunneling</b> → ' +
           '"Chỉ cho phép ứng dụng đã chọn dùng VPN" → thêm trình duyệt Muse của tool:<br><code>' + esc(state.museBrowser || '(chưa cài Playwright Chromium)') + '</code>'
-        : 'Mỗi tài khoản dùng proxy riêng (nút <b>Proxy</b> trên thẻ tài khoản) hoặc proxy chung bên dưới.';
+        : 'Mỗi tài khoản dùng proxy riêng (nút <b>Proxy</b> trên thẻ tài khoản) hoặc <b>Proxy chung</b> bên dưới.';
     };
     net.addEventListener('change', show);
     show();
   }
+  applyFieldConditions();
+  showSettingsSection(state.settingsSection);
 }
+
+// Trường chỉ hiện khi cần (vd Proxy chung chỉ khi mạng = proxy, Kiểu B-roll chỉ khi có B-roll)
+function applyFieldConditions() {
+  for (const { sec, f } of settingsFields()) {
+    const opts = f[4];
+    if (!opts || !opts.when) continue;
+    const row = document.querySelector(`[data-field="${fieldId(sec, f[0])}"]`);
+    if (!row) continue;
+    const v = key => { const el = document.getElementById(fieldId(sec, key)); return !el ? undefined : el.type === 'checkbox' ? el.checked : el.value; };
+    row.hidden = !opts.when(v);
+  }
+}
+
+function showSettingsSection(id) {
+  if (!SETTINGS_SECTIONS.some(sec => sec.id === id)) id = 'general';
+  state.settingsSection = id;
+  localStorage.setItem('settingsSection', id);
+  document.querySelectorAll('#page-settings .set-section').forEach(el => el.classList.toggle('active', el.dataset.sec === id));
+  renderSettingsChrome();
+}
+
+// Panel trái (mục, số prompt / model, dấu chưa lưu) + thanh Lưu + chấm trên tab "Cài đặt"
+function renderSettingsChrome() {
+  const dirty = dirtySections();
+  let group = '';
+  $('#set-nav').innerHTML = SETTINGS_SECTIONS.map(sec => {
+    const head = sec.nav !== group ? `<div class="set-nav-group">${esc(sec.nav)}</div>` : '';
+    group = sec.nav;
+    const n = sec.count ? sec.count() : null;
+    return `${head}<button type="button" data-sec="${sec.id}" class="${sec.id === state.settingsSection ? 'active' : ''}">
+      <span class="ico">${sec.icon}</span><span class="ttl">${esc(sec.title)}</span>
+      ${dirty.has(sec.id) ? '<span class="dirty" title="Có thay đổi chưa lưu">●</span>' : n != null ? `<span class="badge">${n}</span>` : ''}
+      <small>${esc(sec.desc)}</small></button>`;
+  }).join('');
+  const isDirty = settingsDirty();
+  $('#set-actions').classList.toggle('dirty', isDirty);
+  $('#set-dirty').innerHTML = isDirty
+    ? `● Có thay đổi chưa lưu ở: ${[...dirty].map(id => esc((SETTINGS_SECTIONS.find(sec => sec.id === id) || {}).title || id)).join(', ')}`
+    : 'Mọi thay đổi đã được lưu';
+  $('#discard-settings').hidden = !isDirty;
+  $('#dot-settings').className = `run-dot ${isDirty ? 'paused' : ''}`;
+}
+
+$('#set-nav').addEventListener('click', e => {
+  const b = e.target.closest('button[data-sec]');
+  if (!b) return;
+  showSettingsSection(b.dataset.sec);
+  window.scrollTo({ top: 0 });
+});
+$('#settings-form').addEventListener('click', e => {
+  const b = e.target.closest('[data-goto]');
+  if (b) { showSettingsSection(b.dataset.goto); window.scrollTo({ top: 0 }); }
+});
+// Sửa 1 ô → đánh dấu chưa lưu (thư viện model lưu ngay nên không tính)
+const onSettingsEdit = e => {
+  const el = e.target;
+  if (!el.id || !el.id.startsWith('set-') || el.type === 'file') return;
+  const sec = el.closest('.set-section');
+  if (!sec || sec.dataset.sec === 'models') return;
+  if (!settingsEdits.fields.has(el.id)) { settingsEdits.fields.set(el.id, sec.dataset.sec); renderSettingsChrome(); }
+  applyFieldConditions();
+};
+$('#settings-form').addEventListener('input', onSettingsEdit);
+$('#settings-form').addEventListener('change', onSettingsEdit);
+$('#settings-form').addEventListener('input', e => { if (e.target.closest('#ip-list') && !settingsEdits.prompts) { settingsEdits.prompts = true; renderSettingsChrome(); } });
+window.addEventListener('beforeunload', e => { if (settingsDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+function clearSettingsEdits() {
+  settingsEdits.fields.clear();
+  settingsEdits.prompts = false;
+}
+
+$('#discard-settings').addEventListener('click', () => {
+  if (!confirm('Bỏ mọi thay đổi chưa lưu?')) return;
+  clearSettingsEdits();
+  renderSettings();
+});
 
 $('#save-settings').addEventListener('click', run(async () => {
   const patch = {};
-  for (const group of SETTINGS_SCHEMA) {
-    const target = group.prefix ? (patch[group.prefix] = {}) : patch;
-    for (const [key, , type] of group.fields) {
-      const el = $(`#set-${group.prefix || 'g'}-${key}`);
-      if (!el) continue;
-      if (type === 'bool') target[key] = el.checked;
-      else if (type === 'number') target[key] = el.value === '' ? '' : Number(el.value);
-      else if (type === 'lines') target[key] = el.value.split('\n').map(x => x.trim()).filter(Boolean);
-      else target[key] = el.value;
-    }
+  for (const { sec, f: [key, , type] } of settingsFields()) {
+    const target = sec.prefix ? (patch[sec.prefix] = patch[sec.prefix] || {}) : patch;
+    const el = document.getElementById(fieldId(sec, key));
+    if (!el) continue;
+    if (type === 'bool') target[key] = el.checked;
+    else if (type === 'number') target[key] = el.value === '' ? '' : Number(el.value);
+    else if (type === 'lines') target[key] = el.value.split('\n').map(x => x.trim()).filter(Boolean);
+    else target[key] = el.value;
   }
   patch.image_prompts = readPromptLibrary();
   state.settings = await api('POST', '/api/settings', patch);
+  clearSettingsEdits();
   renderSettings();
   toast('Đã lưu cài đặt ✓');
 }));

@@ -13,7 +13,7 @@
       <button data-tab="sale" class="active">Video Sale <span class="run-dot" id="dot-sale"></span></button>
       <button data-tab="review">Video Review <span class="run-dot" id="dot-review"></span></button>
       <button data-tab="accounts">Tài khoản Muse <span class="pill" id="muse-count">0</span></button>
-      <button data-tab="settings">Cài đặt</button>
+      <button data-tab="settings">Cài đặt <span class="run-dot" id="dot-settings" title="Có thay đổi chưa lưu"></span></button>
     </nav>
     <div class="status-area">
       <span class="chip" id="ext-status">Extension: …</span>
@@ -47,10 +47,23 @@
     </section>
 
     <section class="tab-page" id="page-settings">
-      <div class="settings" id="settings-form"></div>
-      <div class="toolbar"><button class="btn primary" id="save-settings">Lưu cài đặt</button><span class="muted" id="settings-msg"></span></div>
-      <h3>Nhật ký hệ thống</h3>
-      <div class="log" id="log-system"></div>
+      <div class="set-layout">
+        <nav class="set-nav" id="set-nav"></nav>
+        <div class="set-main">
+          <div id="settings-form"></div>
+          <div class="set-section" data-sec="logs">
+            <div class="set-head"><h2>📜 Nhật ký hệ thống</h2><div class="muted">Server, Chrome Extension và lỗi chung (nhật ký từng tính năng ở trang của tính năng đó).</div></div>
+            <div class="log" id="log-system"></div>
+          </div>
+          <div class="set-actions" id="set-actions">
+            <span id="set-dirty" class="muted"></span>
+            <span style="flex:1"></span>
+            <span class="muted" id="settings-msg"></span>
+            <button class="btn" id="discard-settings" hidden>Huỷ thay đổi</button>
+            <button class="btn primary" id="save-settings">Lưu cài đặt</button>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
