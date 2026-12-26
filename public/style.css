@@ -59,6 +59,12 @@ h3 { margin: 18px 0 8px; font-size: 14px; color: #a5b4fc; }
 .step.done, .step.skipped { color: var(--ok); }
 .step.failed { color: var(--bad); border-color: var(--bad); }
 .p-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+/* Tiến độ từng cảnh khi tạo video qua API (các cảnh render cùng lúc) */
+.p-board { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.vb { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--panel2); color: var(--muted); border: 1px solid transparent; font-variant-numeric: tabular-nums; }
+.vb.run { color: var(--run); border-color: rgba(56,189,248,.5); }
+.vb.done { color: var(--ok); }
+.vb.bad { color: var(--bad); border-color: rgba(244,63,94,.5); }
 .p-err { color: #fda4af; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
 .p-actions { margin-left: auto; display: flex; gap: 6px; }
 select, input, textarea { background: #0b1224; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
@@ -110,7 +116,7 @@ select.small { font-size: 12px; padding: 2px 4px; }
 .field-input .help { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
 .field-input .help code { user-select: all; word-break: break-all; }
 .field-input .inline { display: flex; gap: 8px; align-items: center; }
-.field-input .inline select { flex: 1; min-width: 0; }
+.field-input .inline select, .field-input .inline input { flex: 1; min-width: 0; }
 .field-input .inline .btn { white-space: nowrap; }
 .set-actions { position: sticky; bottom: 12px; z-index: 3; display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.35); }
 .set-actions.dirty { border-color: var(--warn); }

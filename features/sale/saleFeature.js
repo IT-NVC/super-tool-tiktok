@@ -13,6 +13,9 @@ const { spellNumbersVi } = require('./viNumber');
 const { SaleMuseScene, videoMessage } = require('./museScene');
 const { runMuseScenes } = require('../../muse/museVideo');
 const { flowVideoOption, flowVideoPayload } = require('../../core/flowVideoOptions');
+const { mtpVideoOption, mtpRequest } = require('../../core/mtpVideoOptions');
+const { runMtpScenes, apiPrompt, modelInfo } = require('../../mtp/mtpVideo');
+const { mtpSalePrompt } = require('../../mtp/mtpPrompt');
 const { MuseError } = require('../../muse/museErrors');
 
 // Các bước và % tiến trình (cách hiển thị của tool-ai-sale)
@@ -39,6 +42,10 @@ const VIDEO_OPTIONS = [
     hint: '3 cảnh trong cùng dự án Flow từ ảnh nhân vật.',
     modelKey: 'flow_video_model', listKey: 'available_video_models',
     run(product, runId) { return this.step4FlowVideo(product, runId); }
+  }),
+  mtpVideoOption({
+    label: 'MTP Video API',
+    run(product, runId) { return this.step4MtpVideo(product, runId); }
   })
 ];
 
@@ -493,6 +500,57 @@ class SaleFeature extends StepFeature {
           const sim = await Promise.resolve(this.videoStitcher.firstFrameSimilarity(baseImageFile, file)).catch(() => 1);
           if (sim < 0.45) this.warn(`${scene.name} của "${product.name}": Muse không dùng ảnh Flow làm khung đầu (độ giống ${sim.toFixed(2)}), nên làm lại cảnh này.`, dir);
         }
+      }
+    });
+  }
+
+  // MTP Video API: 3 cảnh gửi cùng lúc, khung đầu là ảnh B2, ảnh sản phẩm gốc làm ảnh tham chiếu (model nhận ảnh tham
+  // chiếu). Prompt gọn riêng cho MTP (mtp/mtpPrompt.js, không dùng tin nhắn Muse), độ dài cảnh theo cài đặt MTP.
+  async step4MtpVideo(product, runId) {
+    const dir = this.productDir(product);
+    const rawClips = path.join(dir, 'raw_clips');
+    fs.mkdirSync(rawClips, { recursive: true });
+    const baseImageFile = path.join(dir, 'assets', 'base_image.png');
+    const motionFile = path.join(dir, 'motion.json');
+    if (!fs.existsSync(baseImageFile)) throw new Error('Thiếu base_image.png để tạo video.');
+    if (!fs.existsSync(motionFile)) throw new Error('Thiếu motion.json để tạo video.');
+    const request = mtpRequest(this, this.config.aspect_ratio || '9:16');
+    const productImg = modelInfo(request.model).refs ? this.resolveImage(product, 'product') : null;
+    const motion = JSON.parse(fs.readFileSync(motionFile, 'utf8'));
+    const builder = new SaleMuseScene({ ...this.config, museai_clip_seconds: request.duration });
+    const scenes = [];
+    for (let idx = 1; idx <= 3; idx++) {
+      const target = path.join(rawClips, `clip_0${idx}.mp4`);
+      if (fs.existsSync(target) && fs.statSync(target).size > 0) continue;
+      const p = motion[idx - 1];
+      const ms = builder.buildMuseScene(idx, typeof p === 'string' ? p : JSON.stringify(p, null, 2));
+      if (ms.tooLong) this.warn(`Cảnh ${idx}/3: lời thoại ~${ms.syllables} âm tiết, video ${ms.targetSeconds}s có thể bị cắt lời.`, dir);
+      scenes.push({
+        index: idx, name: `Cảnh ${idx}/3`, target, maxSeconds: ms.maxSeconds,
+        // Prompt gọn riêng cho MTP (≤ 8.000 ký tự kể cả thẻ tệp MTP tự gắn); budget nhỏ dần nếu MTP vẫn báo quá dài
+        prompt: budget => mtpSalePrompt({
+          ...ms,
+          promptText: apiPrompt(ms.promptText, { first: ['khung_hinh_dau'], refs: productImg ? ['san_pham_goc'] : [] })
+        }, { seconds: request.duration, total: 3, ratio: request.aspect_ratio, withRef: !!productImg, budget }),
+        firstFrame: baseImageFile,
+        refs: productImg ? [productImg] : []
+      });
+    }
+    if (!scenes.length) return;
+    this.log(`[B4] "${product.name}": MTP Video API (${request.model}, ${request.duration}s) tạo ${scenes.length} video (cảnh ${scenes.map(s => s.index).join(', ')}) cùng lúc...`, dir);
+    product.videoBoard = null;
+    await runMtpScenes({
+      client: this.mtpClient(), runner: this, runId, label: product.name, scenes, request,
+      timeoutMs: (Number(this.getSettings().mtp_scene_timeout_min) || 20) * 60000,
+      log: m => this.log(`[B4] ${m}`, dir),
+      onBoard: b => { product.videoBoard = b; this.emitProduct(product); },
+      validate: async (file, scene) => {
+        const d = await this.videoStitcher.getDuration(file);
+        if (d > scene.maxSeconds) throw new Error(`MTP trả về video dài ${Math.round(d)}s cho ${scene.name} (dài hơn cảnh ${request.duration}s)`);
+      },
+      onSaved: () => {
+        product.progress = Math.min(78, (product.progress || 60) + 6);
+        this.emitProduct(product);
       }
     });
   }

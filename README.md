@@ -36,8 +36,10 @@ mỗi lượt chạy giữ nguyên công cụ đã chọn lúc bấm Chạy.
 |---|---|---|
 | Video Sale | **Muse AI** (mặc định) | 10 giây/clip, cần tài khoản Muse |
 | | **Google Flow (Veo)** | 8 giây/clip, 3 cảnh trong cùng dự án Flow từ ảnh nhân vật, chọn model Veo. Không cần tài khoản Muse |
+| | **MTP Video API** | Qua API MTP Video Studio (trừ Credits), 3 cảnh gửi cùng lúc. Cần API key |
 | Video Review | **Flow tạo ảnh + Muse AI tạo video** (mặc định) | 10 giây/cảnh, 1 ảnh base dùng chung 3 cảnh thoại |
 | | **Google Flow tạo ảnh + video** | 8 giây/cảnh, mỗi cảnh 1 ảnh riêng, chọn model Veo. Không cần tài khoản Muse |
+| | **Flow tạo ảnh + MTP Video API tạo video** | 1 ảnh base dùng chung 3 cảnh thoại, các cảnh gửi cùng lúc qua API. Cần API key |
 
 Độ dài lời thoại ChatGPT viết tự chỉnh theo độ dài clip của công cụ đã chọn.
 
@@ -51,6 +53,29 @@ mỗi lượt chạy giữ nguyên công cụ đã chọn lúc bấm Chạy.
 | Độ dài | số giây | Chỉ hiện với Omni; Veo 3.1 - Lite luôn 8 giây. Flow chỉ cho trong khoảng của thanh trượt, ngoài khoảng thì lấy mức gần nhất và ghi cảnh báo vào log |
 
 Tỉ lệ luôn 9:16 (theo ảnh, để ghép video không lệch) và số lượng luôn x1 (mỗi cảnh đúng 1 video).
+
+**MTP Video API** (API bên thứ 3 [MTP Video Studio](https://studio.mtpbox.site/api-docs), dùng ví Credits trên web):
+
+- Cài đặt → **MTP Video API**: dán **API key** (`mtp_live_...`, tạo tại studio.mtpbox.site → 🔑 API Key), bấm
+  **Kiểm tra kết nối** (xem số dư, không tốn Credits) rồi **Lưu cài đặt**. **Số video render cùng lúc** tính cho cả tool
+  (Video Sale + Video Review); để 0 = tự động theo luồng tối đa của tài khoản. Tool cũng giữ giới hạn 15 lệnh tạo / phút của API.
+- Cạnh ô chọn: **Model** (muse-2, muse-2-turbo, gemini-omni-1.2, veo-3.1, grok-1.5, minimax-h3), **Độ dài** (tự làm tròn
+  về độ dài model hỗ trợ, vd veo-3.1 tối đa 8 giây; lời thoại ChatGPT viết vừa độ dài này), **Độ phân giải** (model có 1080p).
+- **Các cảnh render cùng lúc, không chờ nhau** (khác Muse / Flow): tải mọi ảnh lên MTP cùng lúc → gửi lệnh tạo cho cả 3 cảnh
+  (Review: cả B-roll) ngay → cảnh nào xong tải về ngay, cảnh lỗi gửi lại riêng. Các sản phẩm gối đầu cũng render cùng lúc, quá
+  số luồng thì cảnh sau chờ luồng trống. Thẻ sản phẩm hiện tiến độ từng cảnh (vd *Cảnh 1/3: render 60% · Cảnh 2/3: xếp hàng*).
+- Mỗi cảnh: ảnh khung đầu (ảnh Flow của B2) + ảnh sản phẩm gốc làm ảnh tham chiếu `@Ảnh 1` (chỉ với model nhận ảnh tham
+  chiếu: muse-2, muse-2-turbo, gemini-omni-1.2) + **prompt gọn riêng cho MTP** (`mtp/mtpPrompt.js`). MTP giới hạn prompt
+  8.000 ký tự kể cả thẻ tệp tham chiếu nó tự gắn, nên tin nhắn Muse (11-15 nghìn ký tự) không dùng được. Prompt MTP tối đa
+  ~6.000 ký tự: khung đầu + tỉ lệ + thời lượng, mô tả cảnh của ChatGPT (dài thì bỏ bớt câu tả người / bối cảnh / sản phẩm và
+  câu luật trùng, luôn giữ các mốc thời gian và lời thoại), rồi lời thoại nguyên văn + luật ngắn (giữ sản phẩm, giọng, không
+  logo / chữ). MTP vẫn báo "Mô tả quá dài" → tự rút còn ~70% và gửi lại. Tin nhắn Muse / Flow không đổi. Các phần khác của
+  2 tính năng (kịch bản, ảnh Flow, ghép video) giữ nguyên.
+- Tác vụ lỗi (MTP tự hoàn Credits) hoặc quá **Thời gian chờ 1 video** → gửi lại cảnh đó, tối đa 3 lần. Gặp 429 / máy chủ
+  bận, hoặc MTP báo *tạm bảo trì / quá tải* (kể cả khi trả mã 402) → chờ rồi gửi lại. Sai key, hết Credits, sai tham số → lỗi tạo video, tính năng dừng (cảnh đang render vẫn được chờ
+  xong và lưu). Bấm **Dừng** khi đang render: tool thôi chờ nhưng video trên MTP vẫn tính Credits.
+- Mã: `mtp/mtpClient.js` (gọi API, giới hạn luồng), `mtp/mtpVideo.js` (tạo video các cảnh), `core/mtpVideoOptions.js`
+  (lựa chọn dùng chung 2 tính năng).
 
 ## Tài khoản Muse
 
@@ -167,6 +192,7 @@ core/                     featureRunner (gối đầu, stage song song, dừng/t
 chrome_extension/flow_video_settings.js   đặt chế độ / độ phân giải / độ dài trên bảng cài đặt video của Flow (Sale + Review dùng chung)
 features/sale/            Video Sale (prompt, ghép cặp file, ghép video)
 features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC, reviewerModels.js: model nhân vật)
+mtp/                      mtpClient.js (REST API MTP Video Studio), mtpVideo.js (tạo video các cảnh qua API), mtpPrompt.js (prompt gọn ≤ 8.000 ký tự)
 muse/                     muse.js (Playwright), accountPool.js (nhiều tài khoản, hạn mức tuần, khoá/tái sử dụng), museVideo.js, museErrors.js
 chrome_extension/         Super Tool TikTok Bridge (background gộp + content script của 2 tool)
 tests/                    npm test

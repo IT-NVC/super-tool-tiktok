@@ -6,6 +6,7 @@
 // được (Muse): bước video của các sản phẩm gối đầu chạy cùng lúc, mỗi sản phẩm 1 tài khoản riêng.
 const { FeatureRunner, StopError, pipelineWorkers } = require('./featureRunner');
 const { withVideoChoice } = require('./videoChoice');
+const { sharedMtpClient } = require('../mtp/mtpClient');
 const { withImagePromptLibrary } = require('./imagePromptLibrary');
 
 class StepFeature extends FeatureRunner {
@@ -60,6 +61,12 @@ class StepFeature extends FeatureRunner {
     return this.STEP_STAGE[key];
   }
 
+  /** Client MTP Video API dùng chung cả tool (test gán this.mtp để thay). */
+  mtpClient() {
+    if (!this.mtp) this.mtp = sharedMtpClient(() => (this.getSettings && this.getSettings()) || {});
+    return this.mtp;
+  }
+
   /** Số sản phẩm gối đầu (cài đặt chung pipeline_ahead). */
   pipelineAhead() {
     const s = (this.getSettings && this.getSettings()) || {};
@@ -74,7 +81,10 @@ class StepFeature extends FeatureRunner {
       return `chạy gối đầu ${n} sản phẩm: chỉ ChatGPT viết content chạy trước; Google Flow (ảnh + video) mỗi lúc 1 việc, tạo từng video một`;
     }
     let video = 'video mỗi lúc 1 sản phẩm';
-    if (this.videoParallel()) {
+    if (this.videoParallel() && !this.usesMuse()) {
+      const max = this.mtpClient ? this.mtpClient().maxParallel() : null;
+      video = `video ${this.videoEngine().label} tối đa ${n} sản phẩm cùng lúc${max ? ` (tối đa ${max} video render cùng lúc cho cả tool)` : ''}`;
+    } else if (this.videoParallel()) {
       video = `video Muse tối đa ${n} sản phẩm cùng lúc, mỗi sản phẩm 1 tài khoản riêng`;
       const enabled = this.pool && this.pool.summary ? this.pool.summary().enabled : null;
       video += enabled !== null && enabled < n

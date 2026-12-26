@@ -9,6 +9,10 @@
   "muse_network": "proxy",
   "muse_countries": "",
   "muse_proxy": "",
+  "mtp_api_key": "",
+  "mtp_base_url": "https://studio.mtpbox.site/v1",
+  "mtp_max_parallel": 0,
+  "mtp_scene_timeout_min": 20,
   "image_prompts": [],
   "notify": true,
   "sale": {

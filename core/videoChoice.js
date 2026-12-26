@@ -89,7 +89,7 @@ const videoChoice = {
 
   /** Gọi trong validateStart(): điều kiện của công cụ đã chọn (tài khoản Muse, extension...). */
   checkVideoReady() {
-    const problem = checkNeeds(this.videoEngine(), { pool: this.pool, bridge: this.bridge });
+    const problem = checkNeeds(this.videoEngine(), { pool: this.pool, bridge: this.bridge, settings: this.getSettings ? this.getSettings() : {} });
     if (problem) throw new Error(problem);
   },
 

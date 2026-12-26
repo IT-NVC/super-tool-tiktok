@@ -143,6 +143,7 @@ function productHtml(name, p) {
     <div class="p-top">${canPick(name) ? `<input type="checkbox" class="p-sel" data-sel title="Chọn để gán prompt ảnh / model nhân vật hàng loạt (Shift + bấm để chọn cả đoạn)" ${state.selected[name].has(p.id) ? 'checked' : ''}>` : ''}<span class="p-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="muted">${esc(statusText(f, p))}</span><span class="p-pct">${pct}%</span></div>
     <div class="bar"><div style="width:${pct}%"></div></div>
     <div class="steps">${steps}</div>
+    ${p.videoBoard && p.status === 'VIDEO_RUNNING' ? `<div class="p-board">${p.videoBoard.map(s => `<span class="vb ${esc(s.state)}">${esc(s.name)}: ${esc(s.text)}</span>`).join('')}</div>` : ''}
     ${p.error ? `<div class="p-err">${esc(p.error)}</div>` : ''}
     <div class="p-meta">
       ${p.museAccount ? `<span>Muse: <b>${esc(p.museAccount)}</b></span>` : ''}
@@ -479,6 +480,16 @@ const SETTINGS_SECTIONS = [
       ['muse_proxy', 'Proxy chung', 'text', 'Cho tài khoản không đặt proxy riêng; trống = đi thẳng. Dạng http://user:pass@host:port, host:port:user:pass hoặc socks5://host:port. Chỉ Muse đi qua proxy; ChatGPT và Google Flow trên Chrome không bị ảnh hưởng.', { when: v => v('muse_network') !== 'vpn' }]
     ] }
   ] },
+  { id: 'mtp', nav: 'Hệ thống', icon: '🔌', title: 'MTP Video API', desc: 'API key, luồng song song, số dư', groups: [
+    { title: 'Kết nối', fields: [
+      ['mtp_api_key', 'API key', 'password', 'Tạo tại studio.mtpbox.site → 🔑 API Key (dạng mtp_live_...). Dùng khi chọn "MTP Video API" ở ô Tạo video bằng của Video Sale / Video Review.'],
+      ['mtp_base_url', 'Địa chỉ API', 'text', 'Mặc định https://studio.mtpbox.site/v1']
+    ] },
+    { title: 'Tạo video', fields: [
+      ['mtp_max_parallel', 'Số video render cùng lúc', 'number', '0 = tự động theo "Luồng tối đa" của tài khoản (xem bằng Kiểm tra kết nối; không đọc được thì 10). Tính cho cả tool (Video Sale + Video Review): các cảnh của 1 sản phẩm và các sản phẩm gối đầu cùng render, quá số này thì cảnh sau chờ luồng trống. Tool cũng giữ giới hạn 15 lệnh tạo / phút của API.'],
+      ['mtp_scene_timeout_min', 'Thời gian chờ 1 video (phút)', 'number', 'Quá thời gian mà video chưa xong: gửi lại cảnh đó (tối đa 3 lần) rồi báo lỗi tạo video.']
+    ] }
+  ] },
   { id: 'sale', nav: 'Tính năng', prefix: 'sale', icon: '🛒', title: 'Video Sale', desc: 'Thư mục, ChatGPT, Flow, Muse, ghép video', groups: [
     { title: 'Thư mục', fields: [
       ['content_dir', 'Ảnh content', 'text'],
@@ -764,6 +775,7 @@ function fieldHtml(sec, [key, label, type, help]) {
   else if (type === 'ipdefault') input = `<div class="inline"><select id="${id}" data-ip-select="${sec.prefix}">${promptOptions(v || '', defaultSelectHead(sec.prefix))}</select><button type="button" class="btn small" data-goto="prompts">Sửa danh sách prompt</button></div>`;
   else if (type === 'rvdefault') input = `<div class="inline"><select id="${id}" data-rv-select>${promptOptions(v || '', RV_DEFAULT_HEAD, modelList())}</select><button type="button" class="btn small" data-goto="models">Thêm / sửa model</button></div>`;
   else if (type.startsWith('select:')) input = `<select id="${id}">${type.slice(7).split('|').map(o => { const [val, txt] = o.split('='); return `<option value="${val}" ${v === val ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select>`;
+  else if (type === 'password') input = `<div class="inline"><input type="password" id="${id}" value="${esc(v ?? '')}" autocomplete="off" spellcheck="false"><button type="button" class="btn small" data-reveal="${id}">Hiện</button><button type="button" class="btn small" data-mtp-check>Kiểm tra kết nối</button></div><div class="help" id="mtp-check-result" hidden></div>`;
   else input = `<input type="${type === 'number' ? 'number' : 'text'}" id="${id}" value="${esc(v ?? '')}">`;
   return `<div class="field" data-field="${id}"><label for="${id}">${esc(label)}</label><div class="field-input">${input}<div class="help" id="help-${id}" ${help ? '' : 'hidden'}>${esc(help || '')}</div></div></div>`;
 }
@@ -855,6 +867,36 @@ $('#set-nav').addEventListener('click', e => {
   showSettingsSection(b.dataset.sec);
   window.scrollTo({ top: 0 });
 });
+// MTP: hiện / ẩn key, kiểm tra kết nối bằng key + địa chỉ đang nhập (chưa cần lưu)
+$('#settings-form').addEventListener('click', e => {
+  const reveal = e.target.closest('[data-reveal]');
+  if (reveal) {
+    const el = document.getElementById(reveal.dataset.reveal);
+    el.type = el.type === 'password' ? 'text' : 'password';
+    reveal.textContent = el.type === 'password' ? 'Hiện' : 'Ẩn';
+  }
+  if (e.target.closest('[data-mtp-check]')) run(checkMtp)();
+});
+async function checkMtp() {
+  const out = $('#mtp-check-result');
+  out.hidden = false;
+  out.textContent = 'Đang kiểm tra…';
+  try {
+    const { account } = await api('POST', '/api/mtp/check', { api_key: $('#set-g-mtp_api_key').value.trim(), base_url: $('#set-g-mtp_base_url').value.trim() });
+    const a = (account && (account.account || account.data)) || account || {};
+    const pick = (...keys) => { for (const k of keys) if (a[k] !== undefined && a[k] !== null) return a[k]; return null; };
+    const parts = [
+      ['Credits', pick('balance_credits', 'credits', 'credit_balance')],
+      ['Số dư', pick('balance_vnd', 'balance', 'vnd')],
+      ['Luồng tối đa', pick('max_concurrency', 'max_concurrent', 'concurrency_limit')],
+      ['Đang chạy', pick('running', 'running_tasks', 'active_tasks')]
+    ].filter(([, v]) => v !== null).map(([k, v]) => `${k}: <b>${esc(typeof v === 'number' ? v.toLocaleString('vi-VN') : v)}</b>`);
+    out.innerHTML = `<span style="color:var(--ok)">✓ Kết nối được.</span> ${parts.join(' · ') || esc(JSON.stringify(a).slice(0, 300))}`;
+  } catch (err) {
+    out.innerHTML = `<span style="color:var(--bad)">✗ ${esc(err.message)}</span>`;
+  }
+}
+
 $('#settings-form').addEventListener('click', e => {
   const b = e.target.closest('[data-goto]');
   if (b) { showSettingsSection(b.dataset.goto); window.scrollTo({ top: 0 }); }

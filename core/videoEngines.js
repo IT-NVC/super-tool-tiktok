@@ -12,6 +12,7 @@
 // needs: điều kiện để chạy, kiểm tra khi bấm Chạy:
 //   'museAccount' — cần ít nhất 1 tài khoản Muse dùng được (pool tài khoản)
 //   'extension'   — cần Chrome Extension đang kết nối
+//   'mtpKey'      — cần API key MTP Video Studio (cài đặt chung mtp_api_key)
 // parallel: true → bước video của nhiều sản phẩm gối đầu chạy CÙNG LÚC (công cụ tự giới hạn, vd Muse: mỗi sản phẩm
 //   1 tài khoản riêng, hết tài khoản rảnh thì sản phẩm sau chờ). false (mặc định) → mỗi lúc 1 sản phẩm tạo video.
 const ENGINES = new Map();
@@ -39,7 +40,10 @@ const NEED_CHECKS = {
     : `Không có tài khoản Muse nào dùng được để tạo video:\n${pool ? pool.describeUnavailable() : 'chưa cấu hình pool tài khoản'}`),
   extension: ({ bridge }) => (bridge && bridge.isConnected()
     ? null
-    : 'Chrome Extension chưa kết nối! Cài và bật extension "Super Tool TikTok Bridge" trên Chrome trước.')
+    : 'Chrome Extension chưa kết nối! Cài và bật extension "Super Tool TikTok Bridge" trên Chrome trước.'),
+  mtpKey: ({ settings }) => (settings && String(settings.mtp_api_key || '').trim()
+    ? null
+    : 'Chưa nhập API key MTP Video Studio: Cài đặt → MTP Video API → API key (mtp_live_...).')
 };
 
 function checkNeeds(engine, ctx) {
@@ -53,5 +57,7 @@ function checkNeeds(engine, ctx) {
 
 registerEngine({ id: 'muse', label: 'Muse AI', needs: ['museAccount'], clipSeconds: 10, parallel: true });
 registerEngine({ id: 'flow', label: 'Google Flow', needs: ['extension'], clipSeconds: 8 });
+// MTP Video Studio (API bên thứ 3): nhiều sản phẩm cùng tạo video, client giới hạn số video render cùng lúc
+registerEngine({ id: 'mtp', label: 'MTP Video API', needs: ['mtpKey'], clipSeconds: 10, parallel: true });
 
 module.exports = { registerEngine, getEngine, listEngines, checkNeeds, NEED_CHECKS };

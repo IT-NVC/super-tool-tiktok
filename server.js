@@ -412,6 +412,13 @@ app.post('/api/review/reviewer-model', wrap(req => {
   };
 }));
 
+// ---- MTP Video API: kiểm tra key + số dư (key chưa lưu gửi kèm để thử trước khi lưu) ----
+app.post('/api/mtp/check', wrap(async req => {
+  const body = req.body || {};
+  const over = { api_key: body.api_key || undefined, base_url: body.base_url || undefined };
+  return { account: await features.sale.mtpClient().account(over) };
+}));
+
 // ---- Tài khoản Muse ----
 const accountOf = req => {
   const acc = pool.get(req.params.id);
