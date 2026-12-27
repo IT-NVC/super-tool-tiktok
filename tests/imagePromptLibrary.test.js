@@ -71,3 +71,19 @@ test('Video Review: prompt chọn đưa cho ChatGPT viết kịch bản; ảnh c
   const { talking } = review.buildScenes('x');
   assert.ok(talking.every((s, i) => s.imagePrompt.startsWith(`img ${i + 1}`) && !s.imagePrompt.includes('NHÀ BẾP')));
 });
+
+test('Video Review: có prompt ảnh riêng → bối cảnh theo prompt đó, không ép showroom / cấm kho', () => {
+  const review = make(ReviewFeature, { default_image_prompt: 'bep', product_image_prompts: { c: BUILTIN }, broll_enabled: false });
+  review.scenePlansFixed = () => [1, 2, 3].map(i => ({ image_prompt: `warehouse ${i}`, video_prompt: `warehouse ${i}` }));
+  const [a, , c] = review.queue;
+  for (const s of review.buildScenes('x', { product: a }).talking) {
+    for (const p of [s.imagePrompt, s.videoPrompt]) {
+      assert.doesNotMatch(p, /showroom|no warehouse|cardboard/i);
+      assert.match(p, /FRAMING: medium-wide shot[\s\S]*place described above[\s\S]*NO close-up/);
+    }
+  }
+  for (const s of review.buildScenes('x', { product: c }).talking) {
+    assert.match(s.imagePrompt, /upscale retail showroom/, 'prompt gốc: giữ showroom như cũ');
+    assert.match(s.videoPrompt, /upscale retail showroom/);
+  }
+});

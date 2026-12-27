@@ -16,16 +16,21 @@ const NO_LAUGH_INSTRUCTION = 'IMPORTANT: the reviewer has a natural, friendly ex
 
 // Appended to every scene's image and video prompt (also to older scripts that asked for a "push-in"): the models
 // otherwise frame the reviewer's face too close
-const FRAMING_INSTRUCTION = 'FRAMING: medium-wide shot from about 2 meters at eye level; the reviewer is seen from head ' +
-  'to mid-thigh and fills about 40-50% of the frame height, with plenty of the surrounding upscale retail showroom visible ' +
+const framing = setting => 'FRAMING: medium-wide shot from about 2 meters at eye level; the reviewer is seen from head ' +
+  `to mid-thigh and fills about 40-50% of the frame height, with plenty of the surrounding ${setting}; product held at ` +
+  'chest height. NO close-up, NO face close-up, NO zoom, NO push-in, she does not lean toward the lens; static or ' +
+  'gently handheld camera. This framing overrides any camera move written above.';
+const FRAMING_INSTRUCTION = framing('upscale retail showroom visible ' +
   '(a modern Vietnamese showroom of the same product category; illuminated light-wood and glass display shelves ' +
   'behind her neatly showcasing related products of that category, which look clearly different from the featured ' +
   'product and are not color variants of it; directly in front of her a premium display table densely stocked with ' +
   'many units (about 8-15) of the featured product, all looking the same as the one she holds, neatly lined up or ' +
   'stacked and clearly visible in the foreground; polished stone floor and warm soft lighting; no warehouse, no ' +
-  'cardboard boxes, no signage, logos or text); product held at chest height. NO close-up, NO face ' +
-  'close-up, NO zoom, NO push-in, she does not lean toward the lens; static or gently handheld camera. This framing ' +
-  'overrides any camera move written above.';
+  'cardboard boxes, no signage, logos or text)');
+// Products with their own image prompt (imagePromptFor): the place comes from that prompt (warehouse, kitchen...), so the
+// default showroom above, which forbids a warehouse and cardboard boxes, must not be added
+const FRAMING_CUSTOM_SCENE_INSTRUCTION = framing('place described above visible (keep that place exactly as described, ' +
+  'do not turn it into another kind of place; no signage, logos or text in the background)');
 
 // Appended to every scene's image and video prompt: the models otherwise let the reviewer look at the product or off
 // to the side while she talks
@@ -58,8 +63,17 @@ const PRODUCT_VIDEO_INSTRUCTION = 'PRODUCT CONSISTENCY: the product keeps the sa
 // Appended to every image and video prompt with the reviewer: the image/video models block prompts that could
 // depict a real or famous person, a minor, or revealing content
 const SAFE_PERSON_INSTRUCTION = 'PRESENTER: a fictional adult Vietnamese woman in her late twenties (not a real or ' +
-  'famous person), wearing a modest, fully covering staff polo shirt and trousers, friendly and professional; a ' +
+  'famous person), wearing the modest, fully covering outfit described above, friendly and professional; a ' +
   'normal product-demo scene in a workplace, nothing suggestive.';
+
+// Put in front of the talking scenes' image prompt when a reviewer photo is attached (step2Images). ChatGPT may only
+// describe the presenter in words (policy rule 5a), so its text alone gives another woman: this line says which attached
+// photo is the presenter and that the photo wins over the text. The clothes are not taken from the photo.
+const REVIEWER_REF_INSTRUCTION = 'REFERENCE PHOTOS: ugc_ref_reviewer shows the presenter, ugc_ref_product shows the ' +
+  'product. The presenter in this image is the woman in ugc_ref_reviewer: keep her face, facial features, hairstyle, ' +
+  'hair color, hair length, skin tone and build as in that photo. If any text below describes her differently, follow ' +
+  'the photo. That photo may be a sheet with several views of the same woman: show her once, in one single scene, and ' +
+  'do not copy its panels, labels or room. Do NOT copy her clothes from the photo: she wears the outfit described below.';
 
 // B-roll (product-only cut-aways, Master Agent rule 8): made after the talking scenes as scenes 4 and 5, and shown in
 // the final edit over the voice of the talking scene `over` (see VideoStitcher.composeUgc). config.broll_enabled: false
@@ -172,7 +186,7 @@ function buildScriptPrompt(ctx) {
       promptText += `- Mô tả: Nhìn trực tiếp từ hình ảnh sản phẩm đính kèm để nhận diện sản phẩm, kiểu dáng, tính năng thực tế và tự soạn kịch bản mới 3 đoạn (Hook ưu đãi, Neo giá, CTA) theo đúng quy tắc new_script của Master Agent.\n`;
     }
     if (reviewerAttached) {
-      promptText += `- ẢNH REVIEWER THAM CHIẾU: Đã đính kèm ảnh người mẫu reviewer để tham khảo phong cách. Giữ nhân vật nhất quán xuyên suốt cả ${SCENE_COUNT} cảnh (cùng kiểu tóc, vóc dáng, trang phục, tông da), nhưng trong image_prompt/flow_prompt_text chỉ mô tả bằng lời một nữ reviewer người Việt TRƯỞNG THÀNH, HƯ CẤU; KHÔNG viết "giống hệt gương mặt", "exact face", "same person as the photo", "replica", "clone" hay tên người thật (model tạo ảnh/video từ chối vì chính sách).\n`;
+      promptText += `- ẢNH REVIEWER THAM CHIẾU: Đã đính kèm ảnh người mẫu reviewer để tham khảo phong cách. Giữ nhân vật nhất quán xuyên suốt cả ${SCENE_COUNT} cảnh. KIỂU TÓC, màu tóc, độ dài tóc và tông da PHẢI đúng như người trong ảnh này (công cụ tạo ảnh cũng nhận ảnh này để giữ gương mặt), tả tóc ngắn gọn đúng như thấy trong ảnh, KHÔNG tả chi tiết gương mặt, KHÔNG tự đổi kiểu tóc; KHÔNG lấy quần áo trong ảnh (xem mục 5c). Trong image_prompt/flow_prompt_text chỉ mô tả bằng lời một nữ reviewer người Việt TRƯỞNG THÀNH, HƯ CẤU; KHÔNG viết "giống hệt gương mặt", "exact face", "same person as the photo", "replica", "clone" hay tên người thật (model tạo ảnh/video từ chối vì chính sách).\n`;
     }
 
     promptText += `\nYÊU CẦU THỰC HIỆN NGAY:\n`;
@@ -190,6 +204,7 @@ function buildScriptPrompt(ctx) {
     promptText += `5. Lời thoại cảnh 2 (NEO GIÁ) LUÔN có đủ 3 mốc giá, giữ nguyên văn đúng mẫu, chỉ điền 3 mốc giá ([M1] cao hẳn > [M2] thấp hơn một chút > [GIÁ SÁT] sát giá sản phẩm), KHÔNG thêm/bớt/đổi chữ nào, câu mở đầu dùng ĐÚNG câu đã cho: "${priceOpener} ${PRICE_ANCHOR_TEMPLATE}" (số đọc gọn như "bảy mươi", "sáu mươi", riêng [GIÁ SÁT] thêm "nghìn"; KHÔNG kể thêm mốc giá nào khác, KHÔNG nói "chưa tới" ở cảnh 2, KHÔNG nói voucher/mã giảm giá). Lời thoại cảnh 3 (CTA) theo MẪU CỐ ĐỊNH: 3 câu đầu giữ nguyên văn từng chữ (bắt đầu bằng "Cho nên"), chỉ điền [GIÁ SÁT] (đúng bằng mốc thấp nhất của cảnh 2), KHÔNG biến tấu; rồi KẾT BẰNG đúng 1 câu ngắn 5-9 từ thay cho ${CTA_PRODUCT_SLOT}: TÊN SẢN PHẨM viết gọn (2-4 từ) + 1 công dụng nổi bật thật, nói khác câu chữ ở cảnh 1 (vd "Búa đục dừa inox, lấy nước dừa siêu nhanh!", "Bình giữ nhiệt inox, giữ nóng lạnh cả ngày!"): "${CTA_TEMPLATE}". Trong flow_prompt_text của cảnh 3, mô tả reviewer nhìn thẳng camera và tay chỉ dứt khoát về hướng góc trái phía dưới màn hình ("points clearly toward the empty bottom-left corner of the frame, urging viewers to click and buy now"); TUYỆT ĐỐI KHÔNG nhắc tới TikTok, giỏ hàng, icon hay nút bấm trong image_prompt và flow_prompt_text (model sẽ vẽ logo/icon lên hình), góc đó để trống.\n`;
     promptText += `5a. AN TOÀN CHÍNH SÁCH cho image_prompt và flow_prompt_text (Google Flow/Veo từ chối nếu vi phạm): reviewer là nhân vật hư cấu, phụ nữ trưởng thành khoảng 28 tuổi, trang phục kín đáo lịch sự; KHÔNG mô tả cơ thể, KHÔNG dùng từ gợi cảm (sexy, hot, seductive, curvy, body), KHÔNG nhắc trẻ em; KHÔNG dùng các từ "exact replica", "identical copy", "clone", "100% identical", "same face"; viết "closely matching the product photo" thay vào đó; KHÔNG nêu tên thương hiệu, nhân vật hay người nổi tiếng khác; KHÔNG cam kết y tế, chữa bệnh hay tuyệt đối.\n`;
     promptText += `5b. KHÔNG LOGO: trong mọi image_prompt và flow_prompt_text ghi rõ không có logo, icon ứng dụng (TikTok...), watermark, sticker, nút bấm hay chữ trên hình; chỉ giữ chữ/logo in sẵn trên chính sản phẩm như ảnh gốc.\n`;
+    promptText += `5c. TRANG PHỤC LINH HOẠT THEO SẢN PHẨM (thay cho đồng phục mặc định của Master Agent): tự chọn MỘT bộ đồ hợp với ngành hàng, người dùng và bối cảnh của sản phẩm này (vd đồ bếp -> áo sơ mi sáng màu và tạp dề; phụ kiện xe máy -> áo khoác gọn và quần jean; mỹ phẩm -> áo blouse thanh lịch; đồ Tết -> áo dài kín đáo), màu áo không trùng màu sản phẩm để sản phẩm nổi bật; kín đáo, lịch sự, không logo, không chữ. Ghi rõ loại áo, quần/váy và màu trong image_prompt và flow_prompt_text, GIỐNG HỆT nhau ở cả ${SCENE_COUNT} cảnh.${characterPrompt && characterPrompt.prompt ? ' Nếu prompt ở mục 11 đã ghi rõ một bộ đồ cụ thể thì dùng đúng bộ đồ đó.' : ''}\n`;
     promptText += `6. Khóa kịch bản và chia đều theo 3 phân cảnh, mỗi cảnh ${timing.seconds} giây: HOOK ƯU ĐÃI (0-${timing.seconds}s), NEO GIÁ (${timing.seconds}-${timing.seconds * 2}s), CTA (${timing.seconds * 2}-${timing.seconds * 3}s).\n`;
     promptText += `7. KHÔNG nói thẳng giá bán thật ở bất kỳ cảnh nào. Tính 3 mốc theo QUY TẮC GIÁ: [M1] > [M2] > [GIÁ SÁT], với [GIÁ SÁT] = số tròn nhỏ nhất lớn hơn giá thật + 1 bước giá, [M2] = [GIÁ SÁT] + 1 bước, [M1] = [M2] x 1,4 làm tròn lên (vd giá 45k -> 100 / 70 / 60 nghìn), viết bằng chữ. Cảnh 2 phủ định cả 3 mốc theo đúng mẫu NEO GIÁ (không nói "chưa tới"), cảnh 3 nói "chưa tới [GIÁ SÁT]" với đúng giá chốt đó. LUÔN có 3 mốc giá: nếu thông tin sản phẩm và ảnh không có giá, tự ước lượng giá bán lẻ hợp lý của sản phẩm này trên thị trường Việt Nam, coi đó là giá thật để tính 3 mốc.\n`;
     promptText += `8. KHÓA SẢN PHẨM: mỗi khối JSON có thêm trường "product_lock" là MỘT đoạn mô tả tiếng Anh thật chi tiết sản phẩm trong ảnh (hình dáng, tỉ lệ, màu từng bộ phận, chất liệu, chi tiết, logo/chữ), giống hệt nhau ở cả 3 khối; chỉ cho động tác đơn giản với sản phẩm (cầm, giơ, xoay nhẹ, chỉ), không mở/gấp/tháo sản phẩm.`;
@@ -212,4 +227,4 @@ function buildScriptPrompt(ctx) {
   return promptText;
 }
 
-module.exports = { SCENE_COUNT, sceneTiming, fillTiming, fullDialogueInstruction, MAX_SCENE_SECONDS, FINAL_COLLECTION_DIR, NO_LAUGH_INSTRUCTION, FRAMING_INSTRUCTION, EYE_CONTACT_INSTRUCTION, DELIVERY_INSTRUCTION, PRODUCT_IMAGE_INSTRUCTION, PRODUCT_VIDEO_INSTRUCTION, SAFE_PERSON_INSTRUCTION, BROLL_SLOTS, BROLL_IMAGE_INSTRUCTION, BROLL_VIDEO_INSTRUCTION, NO_LOGO_INSTRUCTION, stripUiMentions, inSceneBrollWindow, inSceneBrollInstruction, isBrollPlan, HOOK_STYLES, FULL_SCENE_HOOKS, PRICE_OPENERS, rotation, fixedDialogues, withExactDialogue, buildScriptPrompt };
+module.exports = { SCENE_COUNT, sceneTiming, fillTiming, fullDialogueInstruction, MAX_SCENE_SECONDS, FINAL_COLLECTION_DIR, NO_LAUGH_INSTRUCTION, FRAMING_INSTRUCTION, FRAMING_CUSTOM_SCENE_INSTRUCTION, EYE_CONTACT_INSTRUCTION, DELIVERY_INSTRUCTION, PRODUCT_IMAGE_INSTRUCTION, PRODUCT_VIDEO_INSTRUCTION, SAFE_PERSON_INSTRUCTION, REVIEWER_REF_INSTRUCTION, BROLL_SLOTS, BROLL_IMAGE_INSTRUCTION, BROLL_VIDEO_INSTRUCTION, NO_LOGO_INSTRUCTION, stripUiMentions, inSceneBrollWindow, inSceneBrollInstruction, isBrollPlan, HOOK_STYLES, FULL_SCENE_HOOKS, PRICE_OPENERS, rotation, fixedDialogues, withExactDialogue, buildScriptPrompt };

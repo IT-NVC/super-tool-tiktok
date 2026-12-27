@@ -139,3 +139,29 @@ test('ảnh tải lên: chỉ PNG / JPG / WEBP; tên model theo tên file', () =
   const ids = Array.from({ length: 50 }, () => RM.newModelId());
   assert.strictEqual(new Set(ids).size, 50);
 });
+
+test('Ảnh nhân vật: Flow được chỉ rõ ảnh nào là người mẫu; trang phục linh hoạt theo sản phẩm, không ép đồng phục', async () => {
+  const P = require('../features/review/reviewPrompts');
+  const { ReviewFeature } = require('../features/review/reviewFeature');
+  const osx = require('os'), fsx = require('fs'), px = require('path');
+  const root = fsx.mkdtempSync(px.join(osx.tmpdir(), 'st-ref-'));
+  const quiet = { log() {}, warn() {}, error() {}, success() {} };
+  const run = async files => {
+    const f = new ReviewFeature({ root, logger: quiet, bridge: { isConnected: () => true, on() {}, removeListener() {} }, pool: {}, stitcher: {}, getConfig: () => ({}), getSettings: () => ({}) });
+    let sent = null;
+    f.sharedBaseImage = () => true;
+    f.buildScenes = () => ({ talking: [{ index: 1, imagePrompt: 'IMG' }], brolls: [{ index: 4, kind: 'broll', imagePrompt: 'BROLL' }] });
+    f.extJob = async (type, payload) => { sent = payload; throw new Error('dừng ở đây'); };
+    await assert.rejects(f.step2Images({ name: 'A', slug: 'a' }, 1, files));
+    return sent.scenes.map(s => s.imagePrompt);
+  };
+  const product = { kind: 'product', name: 'p.png', base64: '', mimeType: 'image/png' };
+  const [talk, broll] = await run([product, { ...product, kind: 'reviewer' }]);
+  assert.ok(talk.startsWith('REFERENCE PHOTOS: ugc_ref_reviewer') && talk.endsWith(' IMG'));
+  assert.strictEqual(broll, 'BROLL', 'B-roll không có người mẫu');
+  assert.deepStrictEqual(await run([product]), ['IMG', 'BROLL'], 'không có ảnh người mẫu: giữ nguyên prompt');
+  assert.doesNotMatch(P.SAFE_PERSON_INSTRUCTION, /polo|trousers/i);
+  const script = P.buildScriptPrompt({ product: { name: 'A' }, config: {}, masterAgent: null, hookStyle: 'x', priceOpener: 'y', reviewerAttached: true, characterPrompt: null });
+  assert.match(script, /5c\. TRANG PHỤC LINH HOẠT/);
+  assert.match(script, /KIỂU TÓC[^\n]*PHẢI đúng như người trong ảnh/);
+});
