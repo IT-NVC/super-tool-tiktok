@@ -54,18 +54,20 @@ mỗi lượt chạy giữ nguyên công cụ đã chọn lúc bấm Chạy.
 
 Tỉ lệ luôn 9:16 (theo ảnh, để ghép video không lệch) và số lượng luôn x1 (mỗi cảnh đúng 1 video).
 
-**MTP Video API** (API bên thứ 3 [MTP Video Studio](https://studio.mtpbox.site/api-docs), dùng ví Credits trên web):
+**MTP Video API** (API bên thứ 3 [MTP Video Studio](https://studio.mtpbox.site/api-docs), dùng ví Credits trên web).
+Endpoint, tham số, bảng model + giá và phần tool chưa dùng tới: [docs/mtp-video-api.md](docs/mtp-video-api.md).
 
 - Cài đặt → **MTP Video API**: dán **API key** (`mtp_live_...`, tạo tại studio.mtpbox.site → 🔑 API Key), bấm
   **Kiểm tra kết nối** (xem số dư, không tốn Credits) rồi **Lưu cài đặt**. **Số video render cùng lúc** tính cho cả tool
   (Video Sale + Video Review); để 0 = tự động theo luồng tối đa của tài khoản. Tool cũng giữ giới hạn 15 lệnh tạo / phút của API.
-- Cạnh ô chọn: **Model** (muse-2, muse-2-turbo, gemini-omni-1.2, veo-3.1, grok-1.5, minimax-h3), **Độ dài** (tự làm tròn
+- Cạnh ô chọn: **Model** (muse-2, muse-2-turbo, muse-2-pro, muse-2-sv5, gemini-omni-1.2, veo-3-lite, veo-3.1, grok-1.5, minimax-h3), **Độ dài** (tự làm tròn
   về độ dài model hỗ trợ, vd veo-3.1 tối đa 8 giây; lời thoại ChatGPT viết vừa độ dài này), **Độ phân giải** (model có 1080p).
+  API còn các model khác (muse-2-vip, veo-3.1-fast, minimax-h3-multi…) và độ dài tới 30 giây; tool chưa đưa vào ô chọn.
 - **Các cảnh render cùng lúc, không chờ nhau** (khác Muse / Flow): tải mọi ảnh lên MTP cùng lúc → gửi lệnh tạo cho cả 3 cảnh
   (Review: cả B-roll) ngay → cảnh nào xong tải về ngay, cảnh lỗi gửi lại riêng. Các sản phẩm gối đầu cũng render cùng lúc, quá
   số luồng thì cảnh sau chờ luồng trống. Thẻ sản phẩm hiện tiến độ từng cảnh (vd *Cảnh 1/3: render 60% · Cảnh 2/3: xếp hàng*).
 - Mỗi cảnh: ảnh khung đầu (ảnh Flow của B2) + ảnh sản phẩm gốc làm ảnh tham chiếu `@Ảnh 1` (chỉ với model nhận ảnh tham
-  chiếu: muse-2, muse-2-turbo, gemini-omni-1.2) + **prompt gọn riêng cho MTP** (`mtp/mtpPrompt.js`). MTP giới hạn prompt
+  chiếu: các model muse-2, gemini-omni-1.2) + **prompt gọn riêng cho MTP** (`mtp/mtpPrompt.js`). MTP giới hạn prompt
   8.000 ký tự kể cả thẻ tệp tham chiếu nó tự gắn, nên tin nhắn Muse (11-15 nghìn ký tự) không dùng được. Prompt MTP tối đa
   ~6.000 ký tự: khung đầu + tỉ lệ + thời lượng, mô tả cảnh của ChatGPT (dài thì bỏ bớt câu tả người / bối cảnh / sản phẩm và
   câu luật trùng, luôn giữ các mốc thời gian và lời thoại), rồi lời thoại nguyên văn + luật ngắn (giữ sản phẩm, giọng, không
@@ -195,6 +197,7 @@ features/review/          Video Review (prompt kịch bản, B-roll, ghép UGC, 
 mtp/                      mtpClient.js (REST API MTP Video Studio), mtpVideo.js (tạo video các cảnh qua API), mtpPrompt.js (prompt gọn ≤ 8.000 ký tự)
 muse/                     muse.js (Playwright), accountPool.js (nhiều tài khoản, hạn mức tuần, khoá/tái sử dụng), museVideo.js, museErrors.js
 chrome_extension/         Super Tool TikTok Bridge (background gộp + content script của 2 tool)
+docs/                     mtp-video-api.md (tóm tắt API MTP Video Studio)
 tests/                    npm test
 ```
 

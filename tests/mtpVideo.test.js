@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { MtpClient, MtpError } = require('../mtp/mtpClient');
-const { runMtpScenes, apiPrompt, snapSeconds } = require('../mtp/mtpVideo');
+const { runMtpScenes, apiPrompt, snapSeconds, MTP_MODEL_IDS } = require('../mtp/mtpVideo');
 const { fitText, mtpReviewPrompt, mtpSalePrompt } = require('../mtp/mtpPrompt');
 const { SaleFeature } = require('../features/sale/saleFeature');
 const { ReviewFeature } = require('../features/review/reviewFeature');
@@ -94,6 +94,18 @@ test('tạo video: các cảnh gửi cùng lúc, ảnh tải lên 1 lần, gửi
   assert.ok(cdn.every(c => !c.headers.Authorization), 'link tải ở máy chủ khác → không gửi key');
   assert.match(logs.join('\n'), /gửi lại Cảnh 1 \(lần 2\/3\)/);
   assert.match(logs.join('\n'), /chạm giới hạn/);
+});
+
+test('muse-2-pro / muse-2-sv5 gửi ảnh sản phẩm nhưng không gửi ref_type; veo-3-lite chỉ gửi khung đầu', async () => {
+  for (const [model, withRef] of [['muse-2-pro', true], ['muse-2-sv5', true], ['veo-3-lite', false]]) {
+    assert.ok(MTP_MODEL_IDS.includes(model), model);
+    assert.strictEqual(snapSeconds(model, 10), 10);
+    const { api, client, runner, scenes } = setup({});
+    await runMtpScenes({ client, runner, runId: 1, label: 'SP', scenes, pollMs: 0, request: { model, duration: 10, aspect_ratio: '9:16' } });
+    const bodies = api.calls.filter(c => c.path === '/generations' && c.method === 'POST').map(c => JSON.parse(c.body));
+    assert.strictEqual(bodies.length, 3);
+    assert.ok(bodies.every(b => b.model === model && b.image_url && !b.ref_type && !!b.reference_images === withRef), model);
+  }
 });
 
 test('model không nhận ảnh tham chiếu (veo-3.1): chỉ gửi khung đầu; giới hạn số video render cùng lúc', async () => {

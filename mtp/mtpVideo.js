@@ -21,7 +21,10 @@ const { MTP_PROMPT_BUDGET, MTP_PROMPT_MIN, isTooLong } = require('./mtpPrompt');
 const MTP_MODELS = {
   'muse-2': { label: 'Muse Video 2', durations: [5, 8, 10, 15], resolutions: ['720p'], refs: 20, refType: true },
   'muse-2-turbo': { label: 'Muse 2 Turbo', durations: [5, 8, 10, 15], resolutions: ['720p', '1080p'], refs: 20 },
+  'muse-2-pro': { label: 'Muse Video 2 SV 2', durations: [5, 8, 10, 15], resolutions: ['720p'], refs: 20 },
+  'muse-2-sv5': { label: 'Muse Video 2 SV 5 Siêu Tốc', durations: [5, 8, 10, 15], resolutions: ['720p'], refs: 14 },   // tối đa 15 ảnh, chừa 1 cho khung đầu
   'gemini-omni-1.2': { label: 'Gemini Omni 1.2 Flash', durations: [3, 5, 8, 10, 15], resolutions: ['720p', '1080p'], refs: 3 },
+  'veo-3-lite': { label: 'Veo 3 Lite', durations: [5, 8, 10], resolutions: ['720p'], refs: 0 },
   'veo-3.1': { label: 'Veo 3.1 Lite', durations: [4, 6, 8], resolutions: ['720p'], refs: 0 },
   'grok-1.5': { label: 'Grok Video 1.5', durations: [6, 8, 10, 15], resolutions: ['720p', '1080p'], refs: 0 },
   'minimax-h3': { label: 'Minimax H3 Fast', durations: [10], resolutions: ['720p', '1080p'], refs: 0 }
